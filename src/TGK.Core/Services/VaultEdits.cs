@@ -87,7 +87,12 @@ internal static class VaultEdits
         ArgumentNullException.ThrowIfNull(defaults);
         CheckOptions(defaults, nameof(defaults));
         HostOptions copy = defaults.Clone();
-        return vault => vault.Defaults = copy;
+        return vault =>
+        {
+            // The settings a newer version keeps beside the defaults are not edited here: keep the vault's.
+            copy.SettingsItemUnknown = vault.Defaults.SettingsItemUnknown;
+            vault.Defaults = copy;
+        };
     }
 
     /// <summary>Replaces the workspace ("reopen my tabs" and the saved tabs); an invalid one is rejected.</summary>

@@ -22,6 +22,9 @@ public sealed class IdentitiesDialog : DialogBase
     private const float ListW = 220, BodyH = 440, Gap = 16, KeyBoxH = 58;
     private const int MaxKeyFileBytes = 64 * 1024;
 
+    private const string UnknownAuthKindMessage =
+        "This identity uses a sign-in method of a newer version of TGK, so it is not used to sign in here. Update TGK to change it.";
+
     private readonly IVaultService _vault;
     private readonly IdentityList _list;
     private readonly Button _new;
@@ -137,7 +140,7 @@ public sealed class IdentitiesDialog : DialogBase
         _passphrase.Text = identity.Passphrase ?? "";
         _passphrase.Revealed = false;
         _delete.Visible = !_isNew;
-        SetError(null);
+        SetError(identity.IsKnownAuthKind ? null : UnknownAuthKindMessage);
         UpdateAuthVisibility();
         ShowKeyStatus();
         ShowFoundKeys(); // "In vault" marks change as identities are saved
@@ -419,6 +422,11 @@ public sealed class IdentitiesDialog : DialogBase
             SetError("Give the identity a name.");
             return;
         }
+        if (!_draft.IsKnownAuthKind)
+        {
+            SetError(UnknownAuthKindMessage); // saving would replace that method with the one shown here
+            return;
+        }
         bool key = _auth.SelectedIndex == 1;
         if (key && string.IsNullOrWhiteSpace(_draft.PrivateKey))
         {
@@ -693,7 +701,8 @@ public sealed class IdentitiesDialog : DialogBase
                 Icons.Draw(c, isNew ? "plus" : icon, row.Left + 18, row.MidY, 16, selected ? Theme.Accent : Theme.TextMuted);
                 string name = isNew ? (_newName is { Length: > 0 } n ? n : "New identity") : item!.Name;
                 string detail = isNew ? "Not saved yet"
-                    : item!.AuthKind == AuthKind.PrivateKey ? (item.KeyType is { } kt ? ShortType(kt) + " key" : "Private key")
+                    : !item!.IsKnownAuthKind ? "Sign-in method of a newer TGK"
+                    : item.AuthKind == AuthKind.PrivateKey ? (item.KeyType is { } kt ? ShortType(kt) + " key" : "Private key")
                     : string.IsNullOrEmpty(item.Password) ? "Password (ask)" : "Password";
                 if (item?.Username is { Length: > 0 } user)
                     detail = $"{user} · {detail}";

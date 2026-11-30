@@ -56,6 +56,13 @@ public sealed record SshConnectRequest
     public static SshConnectRequest ForHost(HostEntry host, Identity? identity, int cols = 80, int rows = 24)
     {
         ArgumentNullException.ThrowIfNull(host);
+        if (identity is { IsKnownAuthKind: false })
+        {
+            // A sign-in method of a newer version: its saved secrets may belong to that method, so none is used and the
+            // user is asked as for a host without credentials.
+            CoreLog.Warn($"Identity \"{identity.Name}\" uses a sign-in method of a newer TGK ({identity.UnknownAuthKind}); its saved credentials are not used.");
+            identity = new Identity { Username = identity.Username };
+        }
         bool useKey = identity?.AuthKind == AuthKind.PrivateKey;
         return new SshConnectRequest
         {

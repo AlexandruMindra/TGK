@@ -1037,17 +1037,22 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
         return next;
     }
 
-    /// <summary>Applies one item; a host gets this device's last-connected time (which is not synced).</summary>
+    /// <summary>
+    /// Applies one item; a host gets this device's last-connected time (which is not synced). An item this version
+    /// cannot read hides its stale local copy and cannot be saved over (see <see cref="VaultItems.ApplyOrHide"/>);
+    /// its sealed copy stays in <see cref="Session.Items"/>, so it is kept as the server has it.
+    /// </summary>
     private static void TryApply(VaultData vault, Session session, string id, byte[]? data)
     {
         try
         {
-            if (session.Codec.Apply(vault, id, data) is HostEntry host && session.LastConnected.TryGetValue(id, out DateTimeOffset at))
+            if (session.Codec.ApplyOrHide(vault, id, data) is HostEntry host && session.LastConnected.TryGetValue(id, out DateTimeOffset at))
                 host.LastConnected = at; // a fresh entity, not shared with any snapshot yet
         }
         catch (Exception ex) when (ex is CryptographicException or JsonException)
         {
-            CoreLog.Warn($"Skipping unreadable vault item {id}: {ex.Message}");
+            CoreLog.Warn($"Vault item {id} cannot be read by this version (from a newer TGK, or damaged): {ex.Message} "
+                + "It is hidden here and kept unchanged on the server; it cannot be edited until TGK is updated.");
         }
     }
 

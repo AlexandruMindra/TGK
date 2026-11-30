@@ -84,9 +84,45 @@ public sealed class HostOptions
 
     // ---- Agents (MCP) ----
 
-    /// <summary>What local agents (MCP clients connected through TGK) may do on the host; built-in default: <see cref="Models.AgentAccess.Off"/>.</summary>
-    [JsonConverter(typeof(TolerantAgentAccessConverter))]
-    public AgentAccess? AgentAccess { get; set; }
+    /// <summary>
+    /// What local agents (MCP clients connected through TGK) may do on the host; built-in default:
+    /// <see cref="Models.AgentAccess.Off"/>. A mode from a newer version (<see cref="UnknownAgentAccess"/>) reads as
+    /// <see cref="Models.AgentAccess.Off"/>, the safe side; setting a value replaces it.
+    /// </summary>
+    [JsonIgnore]
+    public AgentAccess? AgentAccess
+    {
+        get => UnknownAgentAccess is null ? _agentAccess : Models.AgentAccess.Off;
+        set
+        {
+            _agentAccess = value;
+            UnknownAgentAccess = null;
+        }
+    }
+
+    private Models.AgentAccess? _agentAccess;
+
+    /// <summary>An agent access mode this version does not know (from a newer client), saved back unchanged; null otherwise.</summary>
+    [JsonIgnore]
+    public JsonElement? UnknownAgentAccess { get; private set; }
+
+    // Numbers are not accepted: only the names were ever written, and a number could mean another mode in a newer version.
+    [JsonInclude, JsonPropertyName("agentAccess")]
+    internal JsonElement? AgentAccessJson
+    {
+        get => UnknownAgentAccess ?? (_agentAccess is { } access ? SyncedEnum.Write(access) : null);
+        set
+        {
+            _agentAccess = null;
+            UnknownAgentAccess = null;
+            if (value is not { ValueKind: not JsonValueKind.Null } json)
+                return;
+            if (SyncedEnum.TryRead(json, allowNumbers: false, out Models.AgentAccess access))
+                _agentAccess = access;
+            else
+                UnknownAgentAccess = json.Clone();
+        }
+    }
 
     /// <summary>
     /// Command prefixes agents may run without asking (e.g. <c>git status</c>, <c>systemctl status</c>); with
@@ -103,6 +139,14 @@ public sealed class HostOptions
     /// <summary>Members this version does not know (e.g. from a newer client), kept so that saving does not drop them.</summary>
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Unknown { get; set; }
+
+    /// <summary>
+    /// Only on <see cref="VaultData.Defaults"/>: the members of the vault's settings item, beside the defaults, that
+    /// this version does not know (a newer client's synced settings). Not part of these options' JSON; the settings
+    /// item carries them and saving the defaults keeps them.
+    /// </summary>
+    [JsonIgnore]
+    internal Dictionary<string, JsonElement>? SettingsItemUnknown { get; set; }
 
     /// <summary>True when nothing is set (everything is inherited).</summary>
     [JsonIgnore]
@@ -147,6 +191,7 @@ public sealed class HostOptions
         copy.AgentCommands = AgentCommands is null ? null : [.. AgentCommands];
         copy.AgentProtectedPaths = AgentProtectedPaths is null ? null : [.. AgentProtectedPaths];
         copy.Unknown = Unknown is null ? null : new(Unknown);
+        copy.SettingsItemUnknown = SettingsItemUnknown is null ? null : new(SettingsItemUnknown);
         return copy;
     }
 
@@ -205,40 +250,6 @@ public sealed class HostOptions
     }
 }
 
-/// <summary>
-/// Reads <see cref="Models.AgentAccess"/> leniently: a mode this version does not know (from a newer client) is read as
-/// <see cref="Models.AgentAccess.Off"/>, the safe side, instead of failing to read the whole host or group.
-/// </summary>
-public sealed class TolerantAgentAccessConverter : JsonConverter<AgentAccess?>
-{
-    public override bool HandleNull => true;
-
-    public override AgentAccess? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
-    {
-        switch (reader.TokenType)
-        {
-            case JsonTokenType.Null:
-                return null;
-            case JsonTokenType.String:
-                string? text = reader.GetString();
-                return Enum.TryParse(text, ignoreCase: true, out AgentAccess value) && Enum.IsDefined(value) && !int.TryParse(text, out _)
-                    ? value
-                    : Models.AgentAccess.Off;
-            default:
-                reader.Skip();
-                return Models.AgentAccess.Off;
-        }
-    }
-
-    public override void Write(Utf8JsonWriter writer, AgentAccess? value, JsonSerializerOptions options)
-    {
-        if (value is { } access)
-            writer.WriteStringValue(JsonNamingPolicy.CamelCase.ConvertName(access.ToString()));
-        else
-            writer.WriteNullValue();
-    }
-}
-
 /// <summary>What local agents (MCP clients) may do on a host. See docs/AGENTS.md.</summary>
 public enum AgentAccess
 {
@@ -294,7 +305,37 @@ public enum ForwardKind
 public sealed class PortForward
 {
     public Guid Id { get; set; } = Guid.NewGuid();
-    public ForwardKind Kind { get; set; }
+
+    /// <summary>The kind; meaningless while <see cref="IsKnownKind"/> is false. Setting it replaces an unknown kind.</summary>
+    [JsonIgnore]
+    public ForwardKind Kind
+    {
+        get => _kind;
+        set
+        {
+            _kind = value;
+            UnknownKind = null;
+        }
+    }
+
+    private ForwardKind _kind;
+
+    /// <summary>
+    /// A kind this version does not know (from a newer client), saved back unchanged; null otherwise. Such a tunnel
+    /// is never started here (it fails with a message instead) and cannot be edited, only turned off or deleted.
+    /// </summary>
+    [JsonIgnore]
+    public JsonElement? UnknownKind { get; private set; }
+
+    [JsonIgnore]
+    public bool IsKnownKind => UnknownKind is null;
+
+    [JsonInclude, JsonPropertyName("kind")]
+    internal JsonElement KindJson
+    {
+        get => UnknownKind ?? SyncedEnum.Write(_kind);
+        set => (_kind, UnknownKind) = SyncedEnum.Read<ForwardKind>(value, allowNumbers: true);
+    }
 
     /// <summary>Where the listening port is opened: on this computer (Local, Dynamic) or on the server (Remote).</summary>
     public string BindAddress { get; set; } = "127.0.0.1";
@@ -317,7 +358,7 @@ public sealed class PortForward
     /// it (a Dynamic one is then an open proxy into the server's network).
     /// </summary>
     [JsonIgnore]
-    public bool IsOpenToNetwork => Kind != ForwardKind.Remote && !IsLoopback(BindAddress.Trim());
+    public bool IsOpenToNetwork => IsKnownKind && Kind != ForwardKind.Remote && !IsLoopback(BindAddress.Trim());
 
     private static bool IsLoopback(string address) =>
         string.Equals(address, "localhost", StringComparison.OrdinalIgnoreCase)
@@ -333,6 +374,8 @@ public sealed class PortForward
     /// <summary>Returns a user-facing message for the first problem, or null when the forward is valid.</summary>
     public string? Validate()
     {
+        if (!IsKnownKind)
+            return null; // kept as the newer version wrote it (whose rules this one does not know) and never started here
         if (string.IsNullOrWhiteSpace(BindAddress) || BindAddress.Any(char.IsWhiteSpace))
             return "Enter the address to listen on, e.g. 127.0.0.1.";
         if (BindPort is < 1 or > 65535)
@@ -347,7 +390,7 @@ public sealed class PortForward
     }
 
     /// <summary>OpenSSH-style summary, e.g. <c>L 127.0.0.1:8080 → db:5432</c> or <c>D 127.0.0.1:1080</c>.</summary>
-    public override string ToString() => Kind switch
+    public override string ToString() => !IsKnownKind ? $"? {BindAddress}:{BindPort} (tunnel type {UnknownKind} of a newer TGK)" : Kind switch
     {
         ForwardKind.Local => $"L {BindAddress}:{BindPort} → {DestinationHost}:{DestinationPort}",
         ForwardKind.Remote => $"R {BindAddress}:{BindPort} → {DestinationHost}:{DestinationPort}",

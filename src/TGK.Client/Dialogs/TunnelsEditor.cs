@@ -86,7 +86,7 @@ public sealed class TunnelsEditor
 
     /// <summary>A second enabled tunnel listens on the same port on the same side (local or server).</summary>
     internal bool IsDuplicate(PortForward tunnel) =>
-        tunnel.Enabled && _tunnels.Exists(t => t != tunnel && t.Enabled && t.BindPort == tunnel.BindPort
+        tunnel.Enabled && tunnel.IsKnownKind && _tunnels.Exists(t => t != tunnel && t.Enabled && t.IsKnownKind && t.BindPort == tunnel.BindPort
             && (t.Kind == ForwardKind.Remote) == (tunnel.Kind == ForwardKind.Remote));
 
     internal void Toggle(PortForward tunnel)
@@ -107,6 +107,12 @@ public sealed class TunnelsEditor
     /// <summary>Loads <paramref name="tunnel"/> into the form (null: an empty form for a new one).</summary>
     internal void Edit(PortForward? tunnel)
     {
+        if (tunnel is { IsKnownKind: false })
+        {
+            // Kept as the newer version wrote it: this version cannot show or check its settings.
+            ShowMessage("This tunnel type comes from a newer version of TGK: update TGK to edit it. Here it can only be turned off or deleted.", Theme.Warning);
+            return;
+        }
         _editing = tunnel;
         _kind.SelectedIndex = (int)(tunnel?.Kind ?? ForwardKind.Local);
         _description.Text = tunnel?.Description ?? "";
@@ -338,10 +344,11 @@ public sealed class TunnelsEditor
                     Gfx.StrokeRound(c, box, Theme.RadiusSm, Theme.BorderStrong, 1.5f);
                 }
 
-                SKColor kindColor = t.Kind switch { ForwardKind.Local => Theme.Accent, ForwardKind.Remote => new SKColor(0xA3, 0x71, 0xF7), _ => Theme.Success };
+                SKColor kindColor = !t.IsKnownKind ? Theme.TextMuted
+                    : t.Kind switch { ForwardKind.Local => Theme.Accent, ForwardKind.Remote => new SKColor(0xA3, 0x71, 0xF7), _ => Theme.Success };
                 var badge = new SKRect(BoxX + 26, cy - 10, BoxX + 48, cy + 10);
                 Gfx.FillRound(c, badge, Theme.RadiusSm, kindColor.WithAlpha(t.Enabled ? (byte)46 : (byte)22));
-                Gfx.Text(c, t.Kind.ToString()[..1], badge.MidX, cy, Theme.FontXs, Theme.WeightSemibold, t.Enabled ? kindColor : Theme.TextMuted, TextAlignment.Center);
+                Gfx.Text(c, t.IsKnownKind ? t.Kind.ToString()[..1] : "?", badge.MidX, cy, Theme.FontXs, Theme.WeightSemibold, t.Enabled ? kindColor : Theme.TextMuted, TextAlignment.Center);
 
                 float x = badge.Right + 10, right = W - TrashW - 10;
                 if (_owner.IsDuplicate(t) || t.IsOpenToNetwork)
@@ -349,7 +356,8 @@ public sealed class TunnelsEditor
                     Icons.Draw(c, "alert", right - 8, cy, 14, Theme.Warning);
                     right -= 22;
                 }
-                string route = t.Kind == ForwardKind.Dynamic
+                string route = !t.IsKnownKind ? $"{t.BindAddress}:{t.BindPort}  (type of a newer TGK, not started)"
+                    : t.Kind == ForwardKind.Dynamic
                     ? $"{t.BindAddress}:{t.BindPort}  (SOCKS)"
                     : $"{t.BindAddress}:{t.BindPort} → {t.DestinationHost}:{t.DestinationPort}";
                 float routeW = Math.Min(Gfx.Measure(route, mono), right - x);
