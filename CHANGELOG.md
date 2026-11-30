@@ -38,6 +38,11 @@ shows the current Unreleased section.
 
 ### Fixed
 
+- **Agents on Windows: an agent going away ends its calls.** When its `tgk-mcp` ended abruptly (the client closed),
+  TGK saw a reset instead of end-of-file and let the agent's calls run on, with their approval dialogs still open.
+- **`TGK_CONFIG_DIR`** sets TGK's config directory on every platform (it also holds the agent socket then). On
+  Windows, where .NET ignores an `APPDATA` override, the agent tests used to find a TGK running on the machine instead
+  of their own; they now pass there too, and `scripts/test.sh` runs on Windows (Git Bash).
 - **tgk-server under systemd** (or any start from `/`): it no longer watches the whole file system for settings
   files before listening, which took minutes and hundreds of MB of memory; it now starts in a moment.
 - **Agents (MCP) from Claude Desktop on Windows**: `tgk-mcp` could not reach TGK when started by an MSIX-packaged
