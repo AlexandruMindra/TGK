@@ -33,8 +33,29 @@ repository since TGK 0.1.0) or taken from the client's nightly builds.
   rollback` goes back to the previous version with its snapshot; `status` shows the last update's result. Install:
   `https://github.com/AlexandruMindra/TGK/releases/download/server/tgk-server-manage.sh` (docs/SERVER.md).
 
+- **Sync protocol 2: edits from different devices are no longer lost.** A pushed change carries the revision of the
+  item it was made on; when the item changed since, the server does not overwrite it but returns its current version
+  (`conflicts` in the push response), and the client merges both and pushes again. `GET /api/vault/manifest` lists
+  every item's revision, so clients notice a server restored from an older backup and give back what it lost.
+- **Version handshake**: `/api/info` reports `minClientProtocol`, and every other request must name the client's
+  protocol in `X-TGK-Protocol`; older clients (TGK 0.4 and earlier) get `426 client_outdated` ("update TGK") instead of
+  overwriting other devices' edits.
+
 ### Changed
 
+- **A new database starts with self-registration closed**, also without the installer (`tgk-server registration on`
+  opens it). Existing databases keep their setting.
+- **Sign-in lockouts apply per username and client network**: someone else's failed attempts can no longer lock a user
+  out. Failure counts expire after the 5-minute window, and a full lockout table drops only its oldest entries.
+- **Per-client limits count an IPv6 client by its /64** and an IPv4-mapped address as IPv4.
+- **Expensive auth requests are limited across all clients**: at most one prelogin/login/registration/password change
+  per CPU at a time, a few more wait briefly, the rest get `503 server_busy` with `Retry-After`.
+- **Registering without an invite code gets the same answer for every username** while registration is closed, so
+  pending invites cannot be discovered.
+- **Sessions end 365 days after sign-in** at the latest, even when used every day (and after 30 days without use, as
+  before).
+- **Stricter connection limits** (15 s for request headers, 75 s keep-alive, a minimum data rate) and generic messages
+  for malformed requests.
 - The server has its own version (`/api/info` and `tgk-server --version` report it in full, e.g. `1.0.0`) and its
   own releases, `server-vX.Y.Z`; installed servers follow those instead of the client's releases.
 

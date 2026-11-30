@@ -32,6 +32,12 @@ shows the current Unreleased section.
 
 ### Changed
 
+- **Sync keeps edits made on two devices**: when another device changed the same entry before this one's change
+  reached the server, the two are merged instead of the last one silently winning: fields changed on one device only
+  are kept from that device, a field changed on both keeps this device's value (TGK says so), and an edit wins over a
+  delete. TGK also notices a server restored from an older backup and uploads again what it lost. This needs a sync
+  server with protocol 2 (tgk-server 1.0.0); TGK refuses older servers before using your password, and such servers
+  in turn ask TGK 0.4 and older to update.
 - **Agent access Full now means full**: no more approvals for sudo or for the built-in protected paths (keys,
   `.env`, `/etc/shadow`, credentials), including commands that only might reach them (globs, variables, recursive
   searches). Only the protected paths you add to a host or group still ask. Read only and Ask are unchanged.
@@ -39,6 +45,10 @@ shows the current Unreleased section.
 
 ### Fixed
 
+- **Vault sync keeps what newer clients wrote**: saving an identity, known host, saved tabs or the vault settings no
+  longer drops fields added by a newer TGK; tunnel types, sign-in methods and agent modes from a newer TGK are kept (and
+  never used as something else) instead of making the host or identity unreadable; and an item this version cannot
+  read is hidden instead of showing a stale copy that could be saved over the newer one.
 - **Agents on Windows: an agent going away ends its calls.** When its `tgk-mcp` ended abruptly (the client closed),
   TGK saw a reset instead of end-of-file and let the agent's calls run on, with their approval dialogs still open.
 - **`TGK_CONFIG_DIR`** sets TGK's config directory on every platform (it also holds the agent socket then). On

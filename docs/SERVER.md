@@ -144,13 +144,13 @@ tgk-server user enable <name>
 tgk-server user delete <name> [--yes]     Delete the account and all of its synced data (or cancel a pending invite)
 tgk-server user reset-totp <name>         Lost phone: the next sign-in asks the user to set up a new authenticator
 tgk-server user revoke-sessions <name>    Sign out every device
-tgk-server registration on|off|status     Self-registration from clients (on for a new database)
+tgk-server registration on|off|status     Self-registration from clients (off for a new database)
 tgk-server backup <file>                  Consistent copy of the database, also while the server runs
 tgk-server --version
 ```
 
-Self-registration is on for a new database. On a server anyone can reach, run `tgk-server registration off` and
-invite each user with `user create <name>`. The user then chooses "Create an account" in the app with that username
+Self-registration is off for a new database (also without the installer); `tgk-server registration on` opens it.
+To invite users instead, invite each user with `user create <name>`. The user then chooses "Create an account" in the app with that username
 and the printed invite code, which works once, also while registration is off. The password, the vault key and the
 authenticator are set up on the user's device, so the admin never knows them.
 
@@ -216,16 +216,28 @@ tgk-server --db /var/lib/tgk/tgk.db backup /backups/tgk-$(date +%F).db
 ```
 
 To restore, stop the server, put the backup at the `--db` path, delete any `tgk.db-wal` and `tgk.db-shm` files
-next to it, and start the server again.
+next to it, and start the server again. Clients notice the older state by themselves (they compare the server's list
+of items with what they synced) and upload again what the backup lacks.
 
 ## Client versions
 
 Update the client on every device before using per-host settings (jump hosts, tunnels, keep-alive, the connection
 defaults in Settings, and so on). Clients from before those settings ignore the connection defaults, and whenever
 they save a host or a group (even when a group is collapsed in the sidebar) they drop its settings and tunnels.
-Clients that have per-host settings keep the fields they don't know when they save, so settings added in later
-versions survive them. "Reopen my tabs" (Settings → Startup) is stored as an item of its own that older clients skip:
+Clients that have per-host settings keep the host, group, tunnel and default-settings fields they don't know when they
+save. From 0.5.0, clients also keep unknown fields of identities, known hosts and the saved tabs, and values they
+don't know in a field they do (a newer tunnel type, sign-in method or agent mode). They never start such a tunnel,
+never sign in with such an identity's saved secrets, and treat such an agent mode as Off; they don't edit those
+entries. An item a client cannot read at all is hidden on that client and left unchanged on the server: the client
+refuses to save over it until it is updated. "Reopen my tabs" (Settings → Startup) is stored as an item of its own that older clients skip:
 they neither reopen nor change the saved tabs.
+
+**Protocol 2 (server 1.0.0, TGK 0.5.0).** Clients name their protocol on every request (`X-TGK-Protocol`) and send,
+with each change, the revision of the item it was made on. When another device changed the item since, the server
+does not overwrite it: it returns its current version, and the client merges the two (fields changed on one device
+only are kept from that device; a field changed on both keeps the value of the device that pushes last, which tells
+its user; an edit wins over a delete) and pushes the result. Older clients (TGK 0.4 and earlier), which would simply
+overwrite, are refused with "update TGK"; TGK 0.5 refuses servers older than protocol 2 before using the password.
 
 ## Security notes
 
@@ -239,13 +251,20 @@ they neither reopen nor change the saved tabs.
   data directory should belong to the service account only. Even with the file, an attacker still needs the
   password to sign in or to decrypt anything.
 - **Sessions.** Each session token is 32 random bytes, and the server stores only its SHA-256 hash. A session expires
-  after 30 days without use. Users can sign out other devices from any client. Admins can do it with
+  after 30 days without use, and in any case 365 days after sign-in. Users can sign out other devices from any client. Admins can do it with
   `user revoke-sessions`, and `user disable` does it too.
-- **Brute force.** Auth endpoints are rate-limited per IP. After 5 consecutive failed sign-ins, a username is
-  locked for 5 minutes. Unknown usernames are locked the same way, so a lockout reveals nothing. The lockout
-  counters are kept in memory and reset when the server restarts.
+- **Brute force.** Auth endpoints are rate-limited per client (an IPv6 client counts by its /64 network, an
+  IPv4-mapped address as IPv4). After 5 failed sign-ins within 5 minutes, a username is locked for 5 minutes for the
+  network the failures came from: someone else's failures cannot lock a user out. Unknown usernames are locked the
+  same way, so a lockout reveals nothing. A wrong authenticator code counts as a failure too. The counters are kept in
+  memory and reset when the server restarts.
+- **CPU floods.** At most one prelogin, login, registration or password change per CPU runs at a time, from all
+  clients together (each costs a password hash). A few more wait briefly; the rest get `503` with `Retry-After`.
+- **Slow clients.** Connections that send request headers slower than 15 s, idle longer than 75 s or transfer less
+  than 240 bytes/s are dropped.
 - **What the server can see.** Usernames, item ids, sizes and timestamps, device names and IP addresses. Item ids
   are random, or for known host keys an HMAC under a key derived from the vault key, so they do not reveal host
   names. When a host was last connected to stays on each device and is not synced.
 - **No user enumeration.** Prelogin returns a stable fake salt for unknown users. Login returns the same error for
-  an unknown user and for a wrong password.
+  an unknown user and for a wrong password. With registration closed, registering without an invite code gets the
+  same answer for every username, so pending invites cannot be discovered.
