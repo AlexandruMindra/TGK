@@ -32,6 +32,12 @@ shows the current Unreleased section.
 
 ### Changed
 
+- **The tab strip is the window's title bar on Windows**: the system title bar above the tabs is gone, and the strip
+  has its own minimize, maximize/restore and close buttons at the right (the sign-in screen has them too). Its empty
+  space works like a title bar: drag it to move the window or snap it to the screen's edges, double-click it to
+  maximize, right-click it for the window menu. Resizing from the edges, Win+arrow keys and the Windows 11 snap layouts
+  on the maximize button work as before. Linux and macOS keep the system title bar for now. `--system-titlebar` brings
+  the old title bar back.
 - **Sync keeps edits made on two devices**: when another device changed the same entry before this one's change
   reached the server, the two are merged instead of the last one silently winning: fields changed on one device only
   are kept from that device, a field changed on both keeps this device's value (TGK says so), and an edit wins over a
