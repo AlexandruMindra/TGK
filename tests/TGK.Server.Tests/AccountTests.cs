@@ -93,11 +93,32 @@ public sealed class AccountTests(ServerFixture server) : IClassFixture<ServerFix
     public async Task MalformedBodies_AreValidationErrors()
     {
         var client = server.Client();
-        var missingField = await client.PostAsync("/api/login", new StringContent("""{"username":"x"}""", Encoding.UTF8, "application/json"));
-        await missingField.AssertErrorAsync(HttpStatusCode.BadRequest, ErrorCodes.ValidationFailed);
-        var notJson = await client.PostAsync("/api/login", new StringContent("{", Encoding.UTF8, "application/json"));
-        await notJson.AssertErrorAsync(HttpStatusCode.BadRequest, ErrorCodes.ValidationFailed);
+        string[] messages =
+        [
+            await PostLogin("""{"username":"x"}"""), // a required field is missing
+            await PostLogin("{"),
+            await PostLogin(""),
+        ];
+        string wrongType = await PostLogin("""{"username":"x","authKey":5}""");
+        Assert.Contains("$.authKey", wrongType);
+
+        // The messages do not echo framework internals (.NET type or parameter names).
+        foreach (string message in messages.Append(wrongType))
+        {
+            Assert.DoesNotContain("TGK.", message);
+            Assert.DoesNotContain("System.", message);
+            Assert.DoesNotContain("LoginRequest", message);
+        }
         await (await client.GetAsync("/api/nope")).AssertErrorAsync(HttpStatusCode.NotFound, ErrorCodes.NotFound);
+
+        async Task<string> PostLogin(string body)
+        {
+            var response = await client.PostAsync("/api/login", new StringContent(body, Encoding.UTF8, "application/json"));
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            var error = await response.ReadAsync<ErrorResponse>();
+            Assert.Equal(ErrorCodes.ValidationFailed, error.Error);
+            return error.Message;
+        }
     }
 
     [Fact]
@@ -207,6 +228,26 @@ public sealed class AccountTests(ServerFixture server) : IClassFixture<ServerFix
 
         server.Clock.Advance(LoginThrottle.LockoutDuration);
         await server.SignInAsync(user);
+    }
+
+    [Fact]
+    public async Task Lockout_FromOneNetwork_DoesNotLockTheUserOutElsewhere()
+    {
+        var user = await server.RegisterAsync();
+        const string attacker = "2001:db8:bad:1::66", home = "198.51.100.9";
+        for (int i = 0; i < LoginThrottle.MaxFailures; i++)
+        {
+            await (await server.LoginAsync(user, "000000", authKey: RandomNumberGenerator.GetBytes(32), ip: attacker))
+                .AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.InvalidCredentials);
+        }
+        await (await server.LoginAsync(user, server.NextCode(user.Secret), ip: attacker)).AssertErrorAsync(HttpStatusCode.TooManyRequests, ErrorCodes.RateLimited);
+        // The rest of the attacker's /64 is locked too, but the user signs in, and changes the password, from home.
+        await (await server.LoginAsync(user, server.NextCode(user.Secret), ip: "2001:db8:bad:1:ffff::1"))
+            .AssertErrorAsync(HttpStatusCode.TooManyRequests, ErrorCodes.RateLimited);
+        Assert.Equal(HttpStatusCode.OK, (await server.LoginAsync(user, server.NextCode(user.Secret), ip: home)).StatusCode);
+        var change = new ChangePasswordRequest(user.AuthKey, server.NextCode(user.Secret), RandomNumberGenerator.GetBytes(32),
+            RandomNumberGenerator.GetBytes(16), KdfParams.Default, RandomNumberGenerator.GetBytes(61));
+        Assert.Equal(HttpStatusCode.NoContent, (await server.Client(user.Token, home).PostJsonAsync("/api/account/password", change)).StatusCode);
     }
 
     [Fact]
