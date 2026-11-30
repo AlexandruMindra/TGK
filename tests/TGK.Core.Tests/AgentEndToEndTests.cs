@@ -31,8 +31,9 @@ public sealed class AgentEndToEndTests : IAsyncLifetime
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    // tgk-mcp finds the endpoint in the config directory: XDG_CONFIG_HOME/tgk (APPDATA\TGK on Windows).
-    private string ConfigDir => OperatingSystem.IsWindows() ? Path.Combine(_config, "TGK") : Path.Combine(_config, "tgk");
+    // tgk-mcp finds the endpoint in the config directory, which TGK_CONFIG_DIR moves here (on Windows .NET ignores an
+    // APPDATA override, and the tests would reach a TGK running on the machine).
+    private string ConfigDir => Path.Combine(_config, "tgk");
 
     public ValueTask InitializeAsync()
     {
@@ -69,8 +70,7 @@ public sealed class AgentEndToEndTests : IAsyncLifetime
             ShutdownTimeout = TimeSpan.FromSeconds(1), // how long disposing the client waits for the process
             EnvironmentVariables = new Dictionary<string, string?>
             {
-                ["XDG_CONFIG_HOME"] = _config,
-                ["APPDATA"] = _config,
+                [AppPaths.ConfigDirectoryVariable] = ConfigDir,
                 ["DOTNET_ROOT"] = Environment.GetEnvironmentVariable("DOTNET_ROOT"),
             },
         });

@@ -16,8 +16,9 @@ logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
 pids=()
 names=()
-for exe in tests/*/bin/Debug/net10.0/TGK.*.Tests; do
-  name=$(basename "$exe")
+for exe in tests/*/bin/Debug/net10.0/TGK.*.Tests tests/*/bin/Debug/net10.0/TGK.*.Tests.exe; do
+  [[ -f "$exe" ]] || continue # the pattern of the other platform matches nothing (Windows adds .exe)
+  name=$(basename "$exe" .exe)
   # -longRunning names any test still running after 20 s; timeout kills a hung assembly after 5 min.
   timeout 300 "$exe" -noColor -longRunning 20 "$@" > "$logs/$name.log" 2>&1 &
   pids+=($!)

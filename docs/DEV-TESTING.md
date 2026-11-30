@@ -31,7 +31,10 @@ client returns to the login screen with a notice on its next sync), `registratio
 (the invite code goes into "Create an account").
 
 "Keep me signed in" stores the session and an encrypted vault cache in the config directory (`XDG_CONFIG_HOME`), so
-the next start opens the main window directly; use a throwaway `XDG_CONFIG_HOME` to start clean. `mock://localhost`
+the next start opens the main window directly; use a throwaway `XDG_CONFIG_HOME` to start clean, or on any platform
+`TGK_CONFIG_DIR` (an absolute path; it is the config directory itself, and also holds the agent socket, so a
+development build does not meet the installed TGK; on Windows, where .NET ignores an `APPDATA` override, it is the
+only way; keep it outside AppData if MSIX clients such as Claude Desktop should reach the agents). `mock://localhost`
 still selects the built-in mock vault (any username and password, no authenticator code).
 
 ## End-to-end SSH tests
@@ -84,7 +87,7 @@ To try agents against the test server: sign in to the mock vault (`--dev-login`)
 closed), turn on Settings → Agents, then register the built `tgk-mcp` in a scratch directory:
 
 ```bash
-claude mcp add --scope local tgk -e XDG_CONFIG_HOME=<the config dir TGK runs with> -e DOTNET_ROOT=$HOME/.dotnet \
+claude mcp add --scope local tgk -e TGK_CONFIG_DIR=<TGK's config directory, e.g. /tmp/tgk-xdg/tgk> -e DOTNET_ROOT=$HOME/.dotnet \
   -- "$PWD/src/TGK.Client/bin/Debug/net10.0/tgk-mcp"
 claude mcp list        # tgk: ... ✓ Connected
 ```

@@ -55,11 +55,13 @@ public sealed class AgentEndpoint : IAsyncDisposable
     /// <remarks>
     /// Not under AppData on Windows: MSIX-packaged clients (Claude Desktop, …) start <c>tgk-mcp</c> inside their
     /// package, which sees AppData through a file system redirection, and a socket TGK created there cannot be
-    /// connected to from inside (WSAEINVAL; under Temp: refused). The user profile itself is not redirected.
+    /// connected to from inside (WSAEINVAL; under Temp: refused). The user profile itself is not redirected. A config
+    /// directory chosen with <see cref="AppPaths.ConfigDirectoryVariable"/> holds its own socket, so two TGKs (tests, a
+    /// development build next to the installed one) don't take each other's.
     /// </remarks>
     public static string DefaultSocketPath()
     {
-        string dir = OperatingSystem.IsWindows()
+        string dir = OperatingSystem.IsWindows() && !AppPaths.IsOverridden
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".tgk")
             : AppPaths.ConfigDirectory;
         string path = Path.Combine(dir, "agent.sock");
@@ -305,10 +307,32 @@ public sealed class AgentEndpoint : IAsyncDisposable
         public override long Length => throw new NotSupportedException();
         public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
 
-        public override int Read(byte[] buffer, int offset, int count) => Check(inner.Read(buffer, offset, count));
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            try
+            {
+                return Check(inner.Read(buffer, offset, count));
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException)
+            {
+                Check(0);
+                throw;
+            }
+        }
 
-        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) =>
-            Check(await inner.ReadAsync(buffer, ct).ConfigureAwait(false));
+        // A peer that goes away abruptly (its process ended) is a reset, not end-of-file, on Windows: that ends it too.
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            try
+            {
+                return Check(await inner.ReadAsync(buffer, ct).ConfigureAwait(false));
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException)
+            {
+                Check(0);
+                throw;
+            }
+        }
 
         public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) =>
             ReadAsync(buffer.AsMemory(offset, count), ct).AsTask();
