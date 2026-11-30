@@ -10,6 +10,8 @@ shows the current Unreleased section.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-30
+
 ### Added
 
 - **Agents (MCP) can use open SSH tabs**: `list_sessions` lists the terminal tabs open in TGK, and `run_command` and the
@@ -297,7 +299,8 @@ First release.
   vault on one device; moving between the two; encrypted backups.
 - Linux and Windows builds.
 
-[Unreleased]: https://github.com/AlexandruMindra/TGK/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/AlexandruMindra/TGK/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/AlexandruMindra/TGK/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/AlexandruMindra/TGK/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/AlexandruMindra/TGK/compare/v0.2.4...v0.3.0
 [0.2.4]: https://github.com/AlexandruMindra/TGK/compare/v0.2.3...v0.2.4
