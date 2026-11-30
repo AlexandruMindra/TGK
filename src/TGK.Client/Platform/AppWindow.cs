@@ -189,7 +189,7 @@ public static class AppWindow
                 return;
             }
             _windowed = (x, y, width, height, maximized);
-            if (WindowFrame.IsCustom)
+            if (WindowFrame.KeepsOuterBounds)
                 _windowedOuter = WindowFrame.GetOuterBounds(); // GLFW's sizes count a caption this window does not have
             GlfwVideoMode* mode = glfw.GetVideoMode(monitor);
             if (OperatingSystem.IsWindows())
@@ -212,7 +212,7 @@ public static class AppWindow
             if (OperatingSystem.IsWindows())
             {
                 glfw.SetWindowAttrib(handle, WindowAttributeSetter.Decorated, true);
-                if (WindowFrame.IsCustom)
+                if (WindowFrame.KeepsOuterBounds)
                     WindowFrame.SetOuterBounds(_windowedOuter);
                 else
                 {

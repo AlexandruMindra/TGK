@@ -62,4 +62,46 @@ public class WindowFrameTests
     [Fact]
     public void Window_buttons_are_nothing_above_or_below_their_row() =>
         Assert.Equal(TitleBarPart.Client, WindowButtons.PartAt(280, 40, 300, 40));
+
+    // Linux: a 1000 × 600 window without decorations, a 5 px resize border inside it and corners 16 px along each edge
+    // (the border's width is a parameter; TGK uses ResizeBorder).
+    [Theory]
+    [InlineData(500, 0, ResizeEdge.Top)]
+    [InlineData(500, 4.9, ResizeEdge.Top)]
+    [InlineData(500, 5, ResizeEdge.None)] // inside: the app's (or the title bar's)
+    [InlineData(500, 599, ResizeEdge.Bottom)]
+    [InlineData(0, 300, ResizeEdge.Left)]
+    [InlineData(999, 300, ResizeEdge.Right)]
+    [InlineData(0, 0, ResizeEdge.TopLeft)]
+    [InlineData(15, 2, ResizeEdge.TopLeft)] // along the top edge near the corner
+    [InlineData(2, 15, ResizeEdge.TopLeft)] // along the left edge near the corner
+    [InlineData(16, 2, ResizeEdge.Top)]
+    [InlineData(990, 1, ResizeEdge.TopRight)]
+    [InlineData(998, 590, ResizeEdge.BottomRight)]
+    [InlineData(3, 598, ResizeEdge.BottomLeft)]
+    [InlineData(-1, 300, ResizeEdge.None)] // outside the window
+    [InlineData(1000, 300, ResizeEdge.None)]
+    public void A_window_without_decorations_resizes_from_a_border_inside_its_edges(double x, double y, ResizeEdge expected) =>
+        Assert.Equal(expected, EdgeAt(x, y, 1000, 600, 5, 16));
+
+    [Fact]
+    public void The_resize_edges_follow_the_window_managers_numbering()
+    {
+        // _NET_WM_MOVERESIZE: 0 top-left, clockwise to 7 left (8 is a move).
+        Assert.Equal(0, (int)ResizeEdge.TopLeft);
+        Assert.Equal(1, (int)ResizeEdge.Top);
+        Assert.Equal(3, (int)ResizeEdge.Right);
+        Assert.Equal(5, (int)ResizeEdge.Bottom);
+        Assert.Equal(7, (int)ResizeEdge.Left);
+    }
+
+    [Theory]
+    [InlineData(1300, 100, 20, true)]
+    [InlineData(1400, 100, 20, true)]
+    [InlineData(1401, 100, 20, false)] // too late
+    [InlineData(1300, 104, 20, true)]
+    [InlineData(1300, 105, 20, false)] // too far
+    [InlineData(1300, 100, 25, false)]
+    public void A_second_click_on_the_title_bar_is_a_double_click_when_soon_and_close(long nowMs, double x, double y, bool expected) =>
+        Assert.Equal(expected, IsDoubleClick(1000, 100, 20, nowMs, x, y, slop: 4));
 }

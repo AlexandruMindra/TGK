@@ -10,6 +10,15 @@ shows the current Unreleased section.
 
 ## [Unreleased]
 
+### Changed
+
+- **The tab strip is the window's title bar on Linux too**, as on Windows: the system title bar above the tabs is gone,
+  and the strip has its own minimize, maximize/restore and close buttons at the right (the sign-in screen has them
+  too). Drag its empty space to move the window (the desktop's snapping and tiling at the screen's edges work as
+  before), double-click it to maximize, right-click it for the window menu. The window resizes from its edges and
+  corners. Needs X11 or XWayland and a window manager that moves windows for applications (`_NET_WM_MOVERESIZE`, which
+  the common desktops support); elsewhere the system title bar stays. `--system-titlebar` brings it back.
+
 ## [0.5.0] - 2026-11-30
 
 ### Added

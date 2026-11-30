@@ -6,8 +6,9 @@ namespace TGK.Client.Controls;
 
 /// <summary>
 /// Minimize, maximize/restore and close, drawn at the right end of the custom title bar (<see cref="WindowFrame"/>).
-/// The window frame tells Windows they are its caption buttons (so their clicks, the snap layouts on
-/// maximize and the window menu work as in any window) and feeds back hover and press; this control only draws them.
+/// The window frame handles their mouse (on Windows it tells the system they are its caption buttons, so the snap layouts
+/// on maximize work as in any window; on Linux it takes their clicks before the app) and feeds back hover and press;
+/// this control only draws them.
 /// Hidden where the system title bar stays and in full screen; the owner lays it out <see cref="PreferredWidth"/> wide.
 /// </summary>
 public sealed class WindowButtons : Control
@@ -20,7 +21,7 @@ public sealed class WindowButtons : Control
 
     public WindowButtons()
     {
-        Interactive = false; // the frame handles the mouse here (non-client area to Windows)
+        Interactive = false; // the frame handles the mouse here (WindowFrame)
         _shown = WindowFrame.ShowsButtons;
         Visible = _shown;
         WindowFrame.Changed += OnFrameChanged;

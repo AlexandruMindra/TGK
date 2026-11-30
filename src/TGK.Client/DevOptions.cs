@@ -38,7 +38,7 @@ public sealed class DevOptions
     /// <summary><c>--fps</c>: show Blossom's debug overlay (F12 toggles it).</summary>
     public bool DebugOverlay { get; private init; }
 
-    /// <summary><c>--system-titlebar</c>: keep the system's title bar above the tab strip (Windows; elsewhere it always stays).</summary>
+    /// <summary><c>--system-titlebar</c>: keep the system's title bar above the tab strip (Windows and Linux; on macOS it always stays).</summary>
     public bool SystemTitleBar { get; private init; }
 
     /// <summary>

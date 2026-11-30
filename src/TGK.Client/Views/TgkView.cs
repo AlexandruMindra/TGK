@@ -127,7 +127,25 @@ public abstract class TgkView : View, IKeyInput
             if (app.ActiveView is TgkView { _menu.IsOpen: true } view)
                 view._menu.Close(); // as a click anywhere else would
         };
+        WindowFrame.MenuRequested += (x, y) =>
+        {
+            if (app.ActiveView is TgkView { _built: true } view)
+                view.ShowWindowMenu(x, y);
+        };
         WindowFrame.Install(!systemTitleBar);
+    }
+
+    // The title bar's window menu where the window manager has none of its own.
+    private void ShowWindowMenu(float x, float y)
+    {
+        bool maximized = WindowFrame.IsMaximized;
+        Menu.Show(
+        [
+            new MenuItem { Text = "Minimize", Action = WindowFrame.Minimize },
+            new MenuItem { Text = maximized ? "Restore" : "Maximize", Action = WindowFrame.ToggleMaximize },
+            MenuItem.Separator,
+            new MenuItem { Text = "Close", Action = WindowFrame.Close },
+        ], x, y, minWidth: 160);
     }
 
     /// <summary>

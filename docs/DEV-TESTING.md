@@ -109,7 +109,7 @@ The client has developer flags for driving UI states without a mouse (harmless u
 | `--dev-files[=<folder>]` | `--dev-connect` opens a Files tab (SFTP) instead of a terminal, at that remote folder (else home). |
 | `--window=<W>x<H>` | Initial window size. |
 | `--fps` | Blossom's frame-time overlay. |
-| `--system-titlebar` | Keep the system title bar above the tab strip (Windows; Linux and macOS always have it). |
+| `--system-titlebar` | Keep the system title bar above the tab strip (Windows and Linux; macOS always has it). |
 
 Screenshots on a private X server (never the real display), with a throwaway config directory:
 

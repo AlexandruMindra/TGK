@@ -20,15 +20,17 @@ public enum TitleBarPart
 }
 
 /// <summary>
-/// The window's own title bar. On Windows the system title bar is removed and the tab strip takes its place
-/// (<see cref="IsCustom"/>): the window procedure is subclassed so the native frame stays (shadow, edge resizing, Aero
-/// snap, Win+arrows, the window menu) while the caption's area becomes client area, and the views say per point what is
-/// title bar (<see cref="HitTest"/>), which Windows then treats like its own: dragging, double-click, snap layouts on the
-/// maximize button. Elsewhere the system title bar stays (GLFW 3.3/3.4 has no hit testing or frameless window that keeps
-/// the window manager's moving, resizing and snapping), and <see cref="IsCustom"/> is false.
-/// Only used on the UI thread (the window procedure runs there too, inside GLFW's event processing).
+/// The window's own title bar. On Windows and Linux the system title bar is removed and the tab strip takes its place
+/// (<see cref="IsCustom"/>), and the views say per point what is title bar (<see cref="HitTest"/>).
+/// On Windows the window procedure is subclassed so the native frame stays (shadow, edge resizing, Aero snap,
+/// Win+arrows, the window menu) while the caption's area becomes client area, and Windows treats the view's title bar
+/// like its own: dragging, double-click, snap layouts on the maximize button.
+/// On Linux (X11, also under XWayland: the bundled GLFW 3.3 has no Wayland) the window has no decorations and the
+/// window manager still moves and resizes it (with its snapping and tiling), asked through <c>_NET_WM_MOVERESIZE</c>
+/// (WindowFrame.X11.cs). macOS keeps the system title bar, and <see cref="IsCustom"/> is false there.
+/// Only used on the UI thread (the window procedure and GLFW's callbacks run there too, inside GLFW's event processing).
 /// </summary>
-public static class WindowFrame
+public static partial class WindowFrame
 {
     private static bool _installed;
     private static nint _hwnd, _previousProc;
@@ -58,22 +60,37 @@ public static class WindowFrame
     public static event Action? CaptionPressed;
 
     /// <summary>
+    /// The title bar was right-clicked where the window manager has no window menu of its own to show: the view shows
+    /// TGK's (minimize, maximize/restore, close) at the window point (x, y), in logical coordinates.
+    /// </summary>
+    public static event Action<float, float>? MenuRequested;
+
+    /// <summary>
     /// What the window's point (x, y) is, in Blossom's logical coordinates (the view's): asked by Windows on every
     /// mouse move outside a drag, so it must be cheap.
     /// </summary>
     public static Func<float, float, TitleBarPart>? HitTest { get; set; }
 
     /// <summary>
-    /// Takes over the title bar where the platform allows it (Windows 10 1607 and later), unless
-    /// <paramref name="enabled"/> is false (<c>--system-titlebar</c>). Once the window exists; later calls do nothing.
+    /// Takes over the title bar where the platform allows it (Windows 10 1607 and later; Linux on X11 with a window
+    /// manager that moves windows on request), unless <paramref name="enabled"/> is false (<c>--system-titlebar</c>).
+    /// Once the window exists; later calls do nothing.
     /// </summary>
-    public static unsafe void Install(bool enabled)
+    public static void Install(bool enabled)
     {
         if (_installed)
             return;
         _installed = true;
-        if (!enabled || !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 14393)) // GetDpiForWindow
+        if (!enabled)
             return;
+        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 14393)) // GetDpiForWindow
+            InstallWin32();
+        else if (OperatingSystem.IsLinux())
+            InstallX11();
+    }
+
+    private static unsafe void InstallWin32()
+    {
         nint hwnd = Shell.NativeHandle;
         if (hwnd == 0)
         {
@@ -95,22 +112,51 @@ public static class WindowFrame
         Changed?.Invoke();
     }
 
-    public static void Minimize() => SysCommand(Win32.SC_MINIMIZE);
+    public static void Minimize()
+    {
+        if (_x11 is not null)
+            X11Minimize();
+        else
+            SysCommand(Win32.SC_MINIMIZE);
+    }
 
-    public static void ToggleMaximize() => SysCommand(IsCustom && Win32.IsZoomed(_hwnd) ? Win32.SC_RESTORE : Win32.SC_MAXIMIZE);
+    public static void ToggleMaximize()
+    {
+        if (_x11 is not null)
+            X11ToggleMaximize();
+        else
+            SysCommand(IsCustom && Win32.IsZoomed(_hwnd) ? Win32.SC_RESTORE : Win32.SC_MAXIMIZE);
+    }
 
     /// <summary>Closes the window as its close button does (the close guard asks about unsaved files first).</summary>
-    public static void Close() => SysCommand(Win32.SC_CLOSE);
+    public static void Close()
+    {
+        if (_x11 is not null)
+            AppWindow.Close();
+        else
+            SysCommand(Win32.SC_CLOSE);
+    }
 
     // Posted, so it runs after the message being handled, as the system's own buttons do.
     private static void SysCommand(int command)
     {
-        if (IsCustom)
+        if (IsCustom && _hwnd != 0)
             Win32.PostMessageW(_hwnd, Win32.WM_SYSCOMMAND, command, 0);
     }
 
     /// <summary>Full screen started or ended (the buttons hide in full screen).</summary>
-    internal static void OnFullScreenChanged() => Changed?.Invoke();
+    internal static void OnFullScreenChanged()
+    {
+        if (_x11 is not null)
+            X11FullScreenChanged();
+        Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// Full screen keeps the window's outer rectangle to put it back exactly (<see cref="GetOuterBounds"/>): on Windows,
+    /// where GLFW's sizes count a caption the window does not have.
+    /// </summary>
+    internal static bool KeepsOuterBounds => IsCustom && _hwnd != 0;
 
     /// <summary>The window's outer rectangle (frame included), for full screen to put it back exactly.</summary>
     internal static (int X, int Y, int Width, int Height) GetOuterBounds()
