@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
@@ -116,6 +117,39 @@ public sealed class ClientServerE2ETests : IAsyncLifetime
             Assert.False(stored.AsSpan().IndexOf(Encoding.UTF8.GetBytes(plaintext)) >= 0, $"'{plaintext}' is stored in plaintext");
             Assert.False(stored.AsSpan().IndexOf(Encoding.Unicode.GetBytes(plaintext)) >= 0, $"'{plaintext}' is stored as UTF-16");
         }
+    }
+
+    [Fact]
+    public async Task TwoDevices_EditingTheSameHost_KeepBothChanges()
+    {
+        using RemoteVaultService a = NewDevice("device-a"), b = NewDevice("device-b");
+        TotpEnrollment enrollment = a.BeginTotpEnrollment(User);
+        string secret = enrollment.Secret;
+        AssertOk(await a.RegisterAsync(ServerUrl, User, Password, null, secret, _server.NextCode(secret), keepSignedIn: false));
+        var host = new HostEntry { Name = "web-01", Host = HostName, Port = 22, Notes = "old" };
+        await a.SaveHostAsync(host);
+        AssertOk(await b.LoginAsync(ServerUrl, User, Password, _server.NextCode(secret), keepSignedIn: false));
+        var notices = new List<string>();
+        b.Notice += notices.Add;
+
+        // A changes the port and pushes; B, which has not pulled since, changes the notes of its older copy.
+        HostEntry onA = a.Current.Hosts.Single().Clone();
+        onA.Port = 2222;
+        await a.SaveHostAsync(onA);
+        HostEntry onB = b.Current.Hosts.Single().Clone();
+        onB.Notes = "set on B";
+        await b.SaveHostAsync(onB); // the server refuses B's stale base; B merges and pushes again
+        Assert.Equal(0, b.PendingChanges);
+        Assert.Null(b.LastError);
+
+        await a.SyncAsync();
+        await b.SyncAsync();
+        foreach (RemoteVaultService device in new[] { a, b })
+        {
+            HostEntry merged = device.Current.Hosts.Single();
+            Assert.Equal((2222, "set on B"), (merged.Port, merged.Notes));
+        }
+        Assert.Empty(notices);
     }
 
     private static void AssertOk(LoginResult result) => Assert.True(result.Success, $"{result.ErrorCode}: {result.Error}");

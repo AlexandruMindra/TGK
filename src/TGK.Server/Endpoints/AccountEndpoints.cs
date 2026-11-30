@@ -23,7 +23,7 @@ public static class AccountEndpoints
     public static void Map(RouteGroupBuilder api, RouteGroupBuilder authenticated)
     {
         api.MapGet("/info", (Store store) =>
-            new InfoResponse(ProtocolConstants.ServerName, Version, ProtocolConstants.Version, store.RegistrationOpen));
+            new InfoResponse(ProtocolConstants.ServerName, Version, ProtocolConstants.Version, store.RegistrationOpen, ProtocolConstants.MinClientVersion));
         api.MapPost("/prelogin", Prelogin).RequireRateLimiting(ServerApp.AuthRateLimitPolicy);
         api.MapPost("/register", Register).RequireRateLimiting(ServerApp.AuthRateLimitPolicy);
         api.MapPost("/login", Login).RequireRateLimiting(ServerApp.AuthRateLimitPolicy);

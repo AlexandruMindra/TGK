@@ -156,6 +156,7 @@ public static class ServerApp
         if (trustProxy)
             app.UseForwardedHeaders(ForwardedOptions(options.KnownProxies));
         app.Use(LimitBodySize);
+        app.Use(ProtocolGate.Check);
         app.UseRouting();
         app.UseRateLimiter();
         app.Use(RequireSession);

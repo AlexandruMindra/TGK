@@ -373,9 +373,12 @@ public sealed class Store(Db db, TimeProvider clock)
     }
 
     /// <summary>
-    /// Applies the changes in order, last write wins; each one takes the next user revision. All or nothing: returns
-    /// null (and changes nothing) when the vault would grow beyond <paramref name="maxItems"/> items (tombstones
-    /// included) or <paramref name="maxBytes"/> of data.
+    /// Applies the changes in order; each one takes the next user revision. A change with a
+    /// <see cref="VaultChange.BaseRevision"/> is applied only if its item still has that revision (0: does not exist);
+    /// otherwise it is left out and reported in <see cref="VaultPushResponse.Conflicts"/> with the item as it is now.
+    /// Without a base revision the change simply wins. All or nothing for the applied ones: returns null (and changes
+    /// nothing) when the vault would grow beyond <paramref name="maxItems"/> items (tombstones included) or
+    /// <paramref name="maxBytes"/> of data.
     /// </summary>
     public VaultPushResponse? Push(string userId, IReadOnlyList<VaultChange> changes, long maxItems, long maxBytes)
     {
@@ -385,8 +388,14 @@ public sealed class Store(Db db, TimeProvider clock)
         var before = Usage(connection, userId);
         long revision = connection.Scalar<long>("SELECT revision FROM users WHERE id = $user", ("$user", userId));
         var applied = new List<AppliedChange>(changes.Count);
+        List<VaultItem>? conflicts = null;
         foreach (var change in changes)
         {
+            if (change.BaseRevision is { } expected && CurrentItem(connection, userId, change.Id) is var current && current.Revision != expected)
+            {
+                (conflicts ??= []).Add(current);
+                continue;
+            }
             revision++;
             connection.Execute(
                 """
@@ -404,7 +413,37 @@ public sealed class Store(Db db, TimeProvider clock)
             return null;
         connection.Execute("UPDATE users SET revision = $revision WHERE id = $user", ("$user", userId), ("$revision", revision));
         transaction.Commit();
-        return new VaultPushResponse(revision, applied);
+        return new VaultPushResponse(revision, applied, conflicts);
+    }
+
+    /// <summary>The item as stored (a tombstone keeps its revision), or revision 0 without data when there is none.</summary>
+    private static VaultItem CurrentItem(SqliteConnection connection, string userId, string id)
+    {
+        using var command = connection.Command(
+            "SELECT revision, deleted, data, updated_at FROM items WHERE user_id = $user AND id = $id", ("$user", userId), ("$id", id));
+        using var reader = command.ExecuteReader();
+        if (!reader.Read())
+            return new VaultItem(id, 0, true, null, DateTimeOffset.UnixEpoch);
+        return new VaultItem(id, reader.GetInt64(0), reader.GetBoolean(1),
+            reader.IsDBNull(2) ? null : reader.GetFieldValue<byte[]>(2), Db.Parse(reader.GetString(3)));
+    }
+
+    /// <summary>Every item's id, revision and deleted flag, by revision (see <see cref="VaultManifestResponse"/>).</summary>
+    public VaultManifestResponse Manifest(string userId)
+    {
+        using var connection = db.Open();
+        using var transaction = connection.BeginTransaction(deferred: true);
+        long revision = connection.Scalar<long>("SELECT revision FROM users WHERE id = $user", ("$user", userId));
+        var items = new List<ManifestEntry>();
+        using (var command = connection.Command(
+            "SELECT id, revision, deleted FROM items WHERE user_id = $user ORDER BY revision", ("$user", userId)))
+        using (var reader = command.ExecuteReader())
+        {
+            while (reader.Read())
+                items.Add(new ManifestEntry(reader.GetString(0), reader.GetInt64(1), reader.GetBoolean(2)));
+        }
+        transaction.Commit();
+        return new VaultManifestResponse(revision, items);
     }
 
     private static (long Items, long Bytes) Usage(SqliteConnection connection, string userId)

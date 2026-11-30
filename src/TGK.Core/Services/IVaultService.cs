@@ -104,6 +104,12 @@ public interface IVaultService
     /// </summary>
     event Action<string>? SessionEnded;
 
+    /// <summary>
+    /// Something sync did that the user should know about, e.g. an edit made here merged with a change from another
+    /// device to the same entry. Raised on a thread-pool thread; the argument is a message for the user.
+    /// </summary>
+    event Action<string>? Notice { add { } remove { } }
+
     /// <summary>Returns the server's info, or null when it is unreachable, not a TGK server or the address is unusable.</summary>
     Task<ServerInfo?> GetServerInfoAsync(string serverUrl, CancellationToken ct = default);
 

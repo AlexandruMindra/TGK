@@ -55,6 +55,65 @@ public sealed class VaultTests(ServerFixture server) : IClassFixture<ServerFixtu
     }
 
     [Fact]
+    public async Task ChangesWithABaseRevision_ConflictInsteadOfOverwriting()
+    {
+        var user = await server.RegisterAsync();
+        var laptop = server.Client(user.Token);
+        var desktop = server.Client((await server.SignInAsync(user)).Token);
+
+        var created = await PushAsync(laptop, new VaultChange("x", [1], BaseRevision: 0), new VaultChange("y", [1], BaseRevision: 0));
+        Assert.Null(created.Conflicts);
+        long x = created.Applied.Single(a => a.Id == "x").Revision;
+
+        // The desktop edits x on the current revision; the laptop, still on it too, loses and gets the desktop's version.
+        Assert.Null((await PushAsync(desktop, new VaultChange("x", [2], BaseRevision: x))).Conflicts);
+        var refused = await PushAsync(laptop, new VaultChange("x", [3], BaseRevision: x), new VaultChange("y", [3], BaseRevision: 2));
+        Assert.Equal(["y"], refused.Applied.Select(a => a.Id));
+        VaultItem conflict = Assert.Single(refused.Conflicts!);
+        Assert.Equal(("x", false), (conflict.Id, conflict.Deleted));
+        Assert.Equal([2], conflict.Data!);
+
+        // Creating what already exists, and editing what was deleted, conflict too; without a base the change just wins.
+        Assert.Single((await PushAsync(laptop, new VaultChange("y", [4], BaseRevision: 0))).Conflicts!);
+        await PushAsync(desktop, new VaultChange("y", null));
+        VaultItem tombstone = Assert.Single((await PushAsync(laptop, new VaultChange("y", [5], BaseRevision: 4))).Conflicts!);
+        Assert.True(tombstone.Deleted);
+        Assert.Null(tombstone.Data);
+        Assert.Null((await PushAsync(laptop, new VaultChange("x", [6]))).Conflicts);
+        Assert.Equal([6], (await PullAsync(desktop, 0)).Items.Single(i => i.Id == "x").Data!);
+
+        // A refused push changes nothing: no revision is used up.
+        long before = (await PullAsync(laptop, 0)).Revision;
+        Assert.Equal(before, (await PushAsync(laptop, new VaultChange("x", [7], BaseRevision: 1))).Revision);
+    }
+
+    [Fact]
+    public async Task Manifest_ListsEveryItemsRevision()
+    {
+        var client = server.Client((await server.RegisterAsync()).Token);
+        await PushAsync(client, new VaultChange("a", [1]), new VaultChange("b", [2]));
+        await PushAsync(client, new VaultChange("a", null));
+
+        var manifest = await (await client.GetAsync("/api/vault/manifest")).ReadAsync<VaultManifestResponse>();
+        Assert.Equal(3, manifest.Revision);
+        Assert.Equal([new ManifestEntry("b", 2, false), new ManifestEntry("a", 3, true)], manifest.Items);
+    }
+
+    [Fact]
+    public async Task ClientsWithoutTheProtocolHeader_AreTurnedAway_ButCanReadInfo()
+    {
+        var user = await server.RegisterAsync();
+        var old = server.Client(user.Token);
+        old.DefaultRequestHeaders.Remove(ProtocolConstants.Header);
+
+        await (await old.GetAsync("/api/vault?since=0")).AssertErrorAsync(HttpStatusCode.UpgradeRequired, ErrorCodes.ClientOutdated);
+        old.DefaultRequestHeaders.Add(ProtocolConstants.Header, "1");
+        await (await old.PostJsonAsync("/api/prelogin", new PreloginRequest(user.Username))).AssertErrorAsync(HttpStatusCode.UpgradeRequired, ErrorCodes.ClientOutdated);
+        old.DefaultRequestHeaders.Remove(ProtocolConstants.Header);
+        Assert.Equal(HttpStatusCode.OK, (await old.GetAsync("/api/info")).StatusCode);
+    }
+
+    [Fact]
     public async Task Users_CannotSeeEachOthersItems()
     {
         var alice = server.Client((await server.RegisterAsync()).Token);

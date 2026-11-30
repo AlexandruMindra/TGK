@@ -36,11 +36,17 @@ public sealed class RoutingVaultService : IVaultService, IVaultEditor
                 if (_active == service)
                     SessionEnded?.Invoke(reason);
             };
+            service.Notice += message =>
+            {
+                if (_active == service)
+                    Notice?.Invoke(message);
+            };
         }
     }
 
     public event Action? Changed;
     public event Action<string>? SessionEnded;
+    public event Action<string>? Notice;
 
     /// <summary>The local vault: <see cref="LocalVaultService.Exists"/>, <see cref="LocalVaultService.ChangeMasterPasswordAsync"/>, <see cref="LocalVaultService.DeleteVault"/>.</summary>
     public LocalVaultService Local { get; }

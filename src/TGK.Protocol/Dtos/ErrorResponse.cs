@@ -18,4 +18,7 @@ public static class ErrorCodes
     public const string NotFound = "not_found";
     public const string PayloadTooLarge = "payload_too_large";
     public const string InviteInvalid = "invite_invalid";
+
+    /// <summary>HTTP 426: the client speaks an older protocol than the server accepts.</summary>
+    public const string ClientOutdated = "client_outdated";
 }

@@ -31,8 +31,11 @@ public enum VaultError
     /// <summary>Plain <c>http://</c> to a host other than localhost, or an unusable address.</summary>
     InsecureUrl,
 
-    /// <summary>The server is not a compatible TGK server, sent unsafe parameters or an unreadable response.</summary>
+    /// <summary>The server is not a compatible TGK server (or too old), sent unsafe parameters or an unreadable response.</summary>
     IncompatibleServer,
+
+    /// <summary>The server needs a newer version of this app.</summary>
+    ClientOutdated,
 
     /// <summary>Any other server-side failure (e.g. HTTP 500).</summary>
     Server,

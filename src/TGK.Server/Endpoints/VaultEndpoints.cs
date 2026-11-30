@@ -13,6 +13,7 @@ public static class VaultEndpoints
     {
         authenticated.MapGet("/vault", (AuthSession auth, Store store, ServerOptions options, long since = 0) =>
             since < 0 ? Api.Invalid("since must be >= 0.") : Results.Ok(store.Pull(auth.UserId, since, options.PullPageBytes)));
+        authenticated.MapGet("/vault/manifest", (AuthSession auth, Store store) => Results.Ok(store.Manifest(auth.UserId)));
         authenticated.MapPost("/vault", Push);
     }
 
@@ -24,6 +25,8 @@ public static class VaultEndpoints
         {
             if (change is null || string.IsNullOrEmpty(change.Id) || change.Id.Length > ProtocolConstants.MaxItemIdLength)
                 return Api.Invalid($"Every change needs an id of 1-{ProtocolConstants.MaxItemIdLength} characters.");
+            if (change.BaseRevision < 0)
+                return Api.Invalid("baseRevision must be >= 0.");
             if (change.Data?.Length > ProtocolConstants.MaxItemBytes)
                 return Api.Error(StatusCodes.Status413PayloadTooLarge, ErrorCodes.PayloadTooLarge,
                     $"Item {change.Id} exceeds {ProtocolConstants.MaxItemBytes} bytes.");

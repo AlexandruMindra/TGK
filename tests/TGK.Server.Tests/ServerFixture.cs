@@ -62,6 +62,7 @@ public class ServerFixture : WebApplicationFactory<Program>
     public HttpClient Client(string? token = null)
     {
         var client = CreateClient();
+        client.DefaultRequestHeaders.Add(ProtocolConstants.Header, ProtocolConstants.Version.ToString(System.Globalization.CultureInfo.InvariantCulture));
         if (token is not null)
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return client;
