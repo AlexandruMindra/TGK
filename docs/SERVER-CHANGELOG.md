@@ -11,6 +11,8 @@ version is not installed by itself on running servers: say in its notes what the
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-11-30
+
 The first release of the server on its own release line. Until now it was built from source (it is part of the
 repository since TGK 0.1.0) or taken from the client's nightly builds.
 
@@ -76,4 +78,5 @@ repository since TGK 0.1.0) or taken from the client's nightly builds.
   health check compares the full version; unit changes ship with updates; a plain `update` skips a failed version too;
   `install` waits for a running update; downloads are HTTPS only; one release fewer is kept, as intended (3).
 
-[Unreleased]: https://github.com/AlexandruMindra/TGK/commits/main/src/TGK.Server
+[Unreleased]: https://github.com/AlexandruMindra/TGK/compare/server-v1.0.0...HEAD
+[1.0.0]: https://github.com/AlexandruMindra/TGK/releases/tag/server-v1.0.0
