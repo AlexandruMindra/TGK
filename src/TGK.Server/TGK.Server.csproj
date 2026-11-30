@@ -3,6 +3,9 @@
   <PropertyGroup>
     <AssemblyName>tgk-server</AssemblyName>
     <RootNamespace>TGK.Server</RootNamespace>
+    <!-- The server's own release line (tags server-vX.Y.Z), apart from the client's version in Directory.Build.props:
+         the NEXT server release, never a published one. Rules: docs/RELEASING.md, "Server releases". -->
+    <Version>1.0.0</Version>
     <!-- Plain API server: no static web assets, no IIS web.config in publish output. -->
     <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
     <IsWebConfigTransformDisabled>true</IsWebConfigTransformDisabled>

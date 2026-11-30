@@ -18,7 +18,8 @@ public static class AccountEndpoints
     private const int MaxWrappedKeyBytes = 1024;
     private const int MaxLabelLength = 64;
 
-    private static readonly string Version = typeof(AccountEndpoints).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+    // The full release version (as the server-vX.Y.Z tag and "tgk-server --version"): tgk-server-manage compares it.
+    private static readonly string Version = Cli.VersionText;
 
     public static void Map(RouteGroupBuilder api, RouteGroupBuilder authenticated)
     {

@@ -2,8 +2,11 @@
 
 ## Rules
 
-1. **One product version, one place.** `<Version>` in `Directory.Build.props` is the version of the client and the
-   server. It is always the **next** release, never one that is already published.
+1. **One version per release line, one place each.** `<Version>` in `Directory.Build.props` is the client's version.
+   The sync server has a release line of its own (see [Server releases](#server-releases)): its version is
+   `<Version>` in `src/TGK.Server/TGK.Server.csproj`. Each is always the **next** release of its line, never one that
+   is already published. The rules below are written for the client; the server's follow them with `server-vX.Y.Z`
+   tags and [SERVER-CHANGELOG.md](SERVER-CHANGELOG.md).
 2. **Semantic versioning** `MAJOR.MINOR.PATCH`: PATCH for fixes only, MINOR for new features (the default next step),
    MAJOR for breaking changes (e.g. a sync protocol or vault format change that older clients can't read).
 3. **A release is a tag `vX.Y.Z` on `main` whose X.Y.Z equals `<Version>`.** CI refuses the release otherwise.
@@ -17,9 +20,9 @@
    commit's build, versioned `X.Y.Z-nightly.N` (X.Y.Z = the upcoming version, N = CI run number). Pull request
    builds are `X.Y.Z-ci.N` and are only kept as run artifacts.
 8. **Releases are cut only on the maintainer's word.** A coding agent may prepare a release (the CHANGELOG section,
-   the checks above) but creates and pushes the tag `vX.Y.Z`, and with it the GitHub release, only when the
-   maintainer asked for that release or approved it explicitly, for that version. Nightly builds are not affected:
-   they follow every push to `main`.
+   the checks above) but creates and pushes the tag `vX.Y.Z` or `server-vX.Y.Z`, and with it the GitHub release, only
+   when the maintainer asked for that release or approved it explicitly, for that version. Nightly builds are not
+   affected: they follow every push to `main`.
 9. **Windows builds are signed (Authenticode) once signing is set up**, so Windows shows the publisher and SmartScreen
    does not stop the installer as an unknown app. CI signs on pushes to `main` and on `v*` tags (see
    [Code signing](#code-signing)); never ship a release whose Windows files were signed and then changed, and never
@@ -48,22 +51,45 @@ changing the archive layout breaks updating for every installed client (they fal
 The other assets — `TGK-win-x64-setup.exe` and `TGK-osx-*.dmg` — are for first installs only. Packaging scripts:
 `packaging/` (macOS bundle and disk image, AppImage, Inno Setup script).
 
-## Server packages
+## Server releases
 
-Installed servers update themselves too: `tgk-server-manage` (`packaging/server/tgk-server-manage.sh`, see
-[SERVER.md](SERVER.md)) installs every new stable release, so every release (and the nightly) must keep publishing:
+The sync server (`src/TGK.Server`) and its installer have a release line of their own, apart from the client: no
+nightly, no pre-releases, just server releases, cut when the server changed (rarely). Installed servers follow it by
+themselves: `tgk-server-manage` (`packaging/server/tgk-server-manage.sh`, see [SERVER.md](SERVER.md)) checks every
+night and installs a newer version of the same MAJOR.
+
+- **Version:** `<Version>` in `src/TGK.Server/TGK.Server.csproj` (it overrides `Directory.Build.props` for the server
+  only), the next server release. `tgk-server --version` and `/api/info` report exactly that (no `+commit`), which
+  is what the installer's health check compares to the release.
+- **Notes:** [SERVER-CHANGELOG.md](SERVER-CHANGELOG.md), with `## [Unreleased]` and `## [X.Y.Z] - date` sections like
+  the client's. Every change to the server or to `tgk-server-manage` goes there (the client's CHANGELOG.md only for
+  what client users see).
+- **Release:** a tag `server-vX.Y.Z` equal to that version. CI checks the tag and the changelog section, builds and
+  tests the server, runs `server-install` (below), then creates the GitHub release `server-vX.Y.Z` ("TGK Server
+  X.Y.Z", notes from its changelog section) with `--latest=false`: **a server release must never be the repository's
+  "latest" release**, because installed clients update themselves from `releases/latest`. (CI checks this afterwards
+  and puts "latest" back on the newest `v*` release if needed.) Published `server-v*` tags and releases are immutable
+  like `v*` ones: fix forward with a new PATCH.
+- **Pointer:** the rolling release tagged `server` (a pre-release, so never "latest" either) holds the newest server
+  release's `tgk-server.version` and `tgk-server-manage.sh`. CI creates it with the first server release and then
+  only replaces those two files (`gh release upload --clobber`); it is never deleted or recreated, so
+  `releases/download/server/…` keeps answering. Do not edit or delete it by hand.
+
+Every server release must keep publishing these assets (installed servers depend on the names):
 
 - `tgk-server-linux-x64` and `tgk-server-linux-arm64`: the self-contained single-file server, whose `--version`
   prints the release's version (`X.Y.Z`);
-- `tgk-server-manage.sh`: the installer, which also replaces itself with the release's copy after each update;
-- `tgk-server.version`: one line, the release's version (read through `releases/latest/download/`);
-- `tgk-server-SHA256SUMS`: `sha256sum` lines for the three files above, checked before anything is installed.
+- `tgk-server-manage.sh`: the installer, which also replaces itself with the release's copy after each update (and
+  that copy writes the systemd units, so it must keep its `write-units` and `admin` commands);
+- `tgk-server.version`: one line, the release's version;
+- `tgk-server-SHA256SUMS`: `sha256sum` lines for the four files above, checked before anything is installed.
 
-Servers download them from `releases/download/vX.Y.Z/` and find the version through `releases/latest/download/`, so
-only stable releases reach them. They skip a new MAJOR version until the admin runs `tgk-server-manage update --force`,
-so a release that needs a step by hand (e.g. a database or protocol change older clients can't follow) goes out as a
-MAJOR version with that step in its notes. CI's `server-install` job installs, updates and rolls back a server with
-these files on a real systemd machine (`scripts/test-server-install.sh`); a release waits for it.
+Servers find the newest version in `releases/download/server/tgk-server.version` and download the files from
+`releases/download/server-vX.Y.Z/`. They skip a new MAJOR version until the admin runs `tgk-server-manage update
+--force`, so a release that needs a step by hand (e.g. a database or protocol change older clients can't follow) goes
+out as a MAJOR version with that step in its notes. CI's `server-install` job installs, updates and rolls back a
+server with these files on a real systemd machine (`scripts/test-server-install.sh`) on every push and pull request;
+a server release waits for it. Client releases and the nightly carry no server files.
 
 ## Code signing
 
@@ -111,8 +137,26 @@ git push origin vX.Y.Z          # CI: tests -> Linux/Windows/macOS builds -> Git
 git commit -am "Start X.(Y+1).0" && git push
 ```
 
+### A server release
+
+```bash
+# 1. <Version> in src/TGK.Server/TGK.Server.csproj holds X.Y.Z (the next server version); main is green.
+#    In docs/SERVER-CHANGELOG.md rename "## [Unreleased]" to "## [X.Y.Z] - YYYY-MM-DD", start a new empty
+#    "## [Unreleased]" above it; commit and push that first.
+git tag -a server-vX.Y.Z -m "TGK Server X.Y.Z"
+git push origin server-vX.Y.Z   # CI: server tests + server-install -> release "TGK Server X.Y.Z" (never latest)
+                                #     -> the "server" pointer now says X.Y.Z; servers update within a day
+
+# 2. Bump <Version> in src/TGK.Server/TGK.Server.csproj to the next server version (usually X.Y.(Z+1)) and push.
+```
+
+If a server release turns out bad, release a fixed PATCH; servers that already took it can go back with
+`tgk-server-manage rollback` meanwhile.
+
 ## Downloads
 
 - Stable: https://github.com/AlexandruMindra/TGK/releases/latest
 - Latest `main` build: https://github.com/AlexandruMindra/TGK/releases/tag/nightly
   (stable file names, e.g. `.../releases/download/nightly/TGK-linux-x64.tar.gz`)
+- Sync server: the newest `server-vX.Y.Z` release; its installer is always at
+  https://github.com/AlexandruMindra/TGK/releases/download/server/tgk-server-manage.sh

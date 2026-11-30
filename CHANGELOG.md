@@ -18,11 +18,12 @@ shows the current Unreleased section.
   a tab's screen and history, and `send_to_terminal` types text and keys into it, for shells and programs a separate
   command cannot reach (after `su`, in a container, a device console). Typing needs approval in Ask mode and is refused
   in Read only. See docs/AGENTS.md, "Open sessions".
-- **Sync server packages with automatic updates**: releases now carry the sync server for Linux
-  (`tgk-server-linux-x64`, `tgk-server-linux-arm64`) and `tgk-server-manage.sh`, which installs it on any systemd
-  Linux (a Proxmox LXC too) and then looks after it: every night it installs a new stable release of the same MAJOR
-  version (checked against SHA-256 sums; the database is snapshotted first, and a version that does not start is
-  rolled back and skipped) and backs up the database. A new install has self-registration off. See docs/SERVER.md.
+- **Sync server packages with automatic updates**: the sync server now has releases of its own (`server-vX.Y.Z`,
+  apart from the client's; changes in docs/SERVER-CHANGELOG.md), with ready-to-run Linux builds and
+  `tgk-server-manage.sh`, which installs the server on any systemd Linux (a Proxmox LXC too) and then looks after it:
+  every night it installs a newer server release of the same MAJOR version (checked against SHA-256 sums; the
+  database is snapshotted first, and a version that does not start is rolled back and skipped) and backs up the
+  database. A new install has self-registration off. See docs/SERVER.md.
 - **tgk-server `--known-proxy <ip|cidr>`**: trusts `X-Forwarded-For`/`-Proto` from a reverse proxy on another machine
   (e.g. HAProxy ending TLS for a subdomain). Before, only a proxy on the same machine was trusted, so behind another
   one every client had the proxy's address and they all shared one sign-in rate limit.

@@ -1,17 +1,21 @@
 # Builds the desktop client for Linux, Windows and macOS (Apple Silicon and Intel) on every push and pull request.
 # Each run uploads ready-to-run, self-contained packages per platform (no .NET install needed): the archives, plus a
-# Linux AppImage, a Windows installer and macOS disk images; and the sync server for Linux with its installer.
-# - push to main -> the rolling "nightly" pre-release is replaced with this build (X.Y.Z-nightly.N)
-# - tag vX.Y.Z   -> an immutable release vX.Y.Z (the tag must equal <Version> in Directory.Build.props)
+# Linux AppImage, a Windows installer and macOS disk images. The sync server (Linux, with its installer) is built,
+# tested and installed on every push and pull request too, but released on its own line.
+# - push to main       -> the rolling "nightly" pre-release is replaced with this client build (X.Y.Z-nightly.N)
+# - tag vX.Y.Z         -> an immutable client release vX.Y.Z (the tag must equal <Version> in Directory.Build.props)
+# - tag server-vX.Y.Z  -> an immutable server release server-vX.Y.Z (the tag must equal <Version> in
+#                         src/TGK.Server/TGK.Server.csproj), never "latest"; and the rolling "server" pointer release
 # Versioning and release rules: docs/RELEASING.md
 # Installed clients update themselves from these archives: keep their names and the top-level TGK/ folder
-# (docs/RELEASING.md, "Self-update contract").
+# (docs/RELEASING.md, "Self-update contract"). Installed servers update from the server releases (same file,
+# "Server releases").
 name: Build client
 
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    tags: ["v*", "server-v*"]
   pull_request:
   workflow_dispatch:
 
@@ -28,6 +32,7 @@ concurrency:
 
 jobs:
   test:
+    if: ${{ !startsWith(github.ref, 'refs/tags/server-v') }}
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -108,21 +113,6 @@ jobs:
         run: |
           tar -czf dist/TGK-linux-x64.tar.gz -C publish TGK
           packaging/linux/build-appimage.sh publish/TGK "$VERSION" dist
-      # The sync server, for tgk-server-manage (packaging/server), which installs it and updates installed servers from
-      # these files: keep their names (docs/RELEASING.md, "Server packages").
-      - name: Package server (Linux)
-        if: matrix.rid == 'linux-x64'
-        run: |
-          for rid in linux-x64 linux-arm64; do
-            dotnet publish src/TGK.Server -c Release -r "$rid" --self-contained -p:PublishSingleFile=true \
-              -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none \
-              -p:Version="$VERSION" -o "publish/server-$rid"
-            cp "publish/server-$rid/tgk-server" "dist/tgk-server-$rid"
-          done
-          cp packaging/server/tgk-server-manage.sh dist/
-          echo "$VERSION" > dist/tgk-server.version
-          (cd dist && sha256sum tgk-server-linux-x64 tgk-server-linux-arm64 tgk-server-manage.sh > tgk-server-SHA256SUMS)
-          [ "$(publish/server-linux-x64/tgk-server --version)" = "$VERSION" ]
       # Windows code signing (Authenticode), so Windows and SmartScreen show the publisher instead of "Unknown
       # publisher", and the reputation SmartScreen builds up follows the certificate rather than each new file.
       # Azure Artifact Signing; on pushes to main and v* tags only, and only once it is set up (docs/RELEASING.md,
@@ -214,9 +204,78 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # The sync server: its own version (<Version> in src/TGK.Server/TGK.Server.csproj) and release line. Builds and
+  # tests it on every push and pull request (not for client tags) and packages what tgk-server-manage
+  # (packaging/server) installs and updates servers from: keep the names (docs/RELEASING.md, "Server releases").
+  server:
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      # Server releases carry exactly the tag's version; other builds are X.Y.Z-ci.N and are never published.
+      - name: Version
+        id: version
+        run: |
+          base=$(dotnet msbuild src/TGK.Server -getProperty:Version)
+          if [[ ! "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::<Version> in src/TGK.Server/TGK.Server.csproj must be MAJOR.MINOR.PATCH, got '$base'"
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" == refs/tags/server-v* ]]; then
+            if [[ "${GITHUB_REF_NAME#server-v}" != "$base" ]]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match <Version>$base</Version> in src/TGK.Server/TGK.Server.csproj (see docs/RELEASING.md)"
+              exit 1
+            fi
+            version="$base"
+            # The release notes come from docs/SERVER-CHANGELOG.md: the version needs its section.
+            if ! scripts/changelog.sh --file docs/SERVER-CHANGELOG.md "$base" > /dev/null; then
+              echo "::error::docs/SERVER-CHANGELOG.md has no section '## [$base] - <date>' (see docs/RELEASING.md)"
+              exit 1
+            fi
+          else
+            version="$base-ci.$GITHUB_RUN_NUMBER"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building tgk-server $version"
+
+      - name: Test
+        run: |
+          dotnet build tests/TGK.Server.Tests -v q -nologo
+          tests/TGK.Server.Tests/bin/Debug/net10.0/TGK.Server.Tests -noColor
+
+      # The assets of a server release (docs/RELEASING.md, "Server releases"). --version and /api/info report exactly
+      # this version, which tgk-server-manage's health check compares.
+      - name: Package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p dist
+          for rid in linux-x64 linux-arm64; do
+            dotnet publish src/TGK.Server -c Release -r "$rid" --self-contained -p:PublishSingleFile=true \
+              -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none \
+              -p:Version="$VERSION" -o "publish/server-$rid"
+            cp "publish/server-$rid/tgk-server" "dist/tgk-server-$rid"
+          done
+          cp packaging/server/tgk-server-manage.sh dist/
+          echo "$VERSION" > dist/tgk-server.version
+          (cd dist && sha256sum tgk-server-linux-x64 tgk-server-linux-arm64 tgk-server-manage.sh tgk-server.version > tgk-server-SHA256SUMS)
+          [ "$(publish/server-linux-x64/tgk-server --version)" = "$VERSION" ]
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tgk-server
+          path: dist/*
+          if-no-files-found: error
+
   # Installs, updates and rolls back tgk-server with packaging/server/tgk-server-manage.sh on a real systemd machine.
   server-install:
-    needs: test
+    needs: server
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -237,15 +296,17 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, build, server-install]
+    needs: [test, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
+      # The client's packages only: the server has its own releases.
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: TGK-*
           merge-multiple: true
       # Fails if the release already exists: published versions are never overwritten.
       # Notes: the version's CHANGELOG.md section, followed by GitHub's list of merged changes.
@@ -260,15 +321,17 @@ jobs:
 
   nightly:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [test, build, server-install]
+    needs: [test, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
+      # The client's packages only: the server has its own releases.
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: TGK-*
           merge-multiple: true
       # Recreated on every push so the "nightly" tag and its files always match the latest main commit.
       # The title's version is what nightly clients compare to find updates (docs/RELEASING.md).
@@ -287,3 +350,51 @@ jobs:
           gh release delete nightly --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
           gh release create nightly dist/* --repo "$GITHUB_REPOSITORY" --prerelease --latest=false \
             --target "$GITHUB_SHA" --title "Nightly $VERSION" --notes-file notes.md
+
+  # A server release: tag server-vX.Y.Z (docs/RELEASING.md, "Server releases"). It must never become the repository's
+  # "latest" release, which installed clients update from. Installed servers find the newest version through the
+  # rolling "server" pointer release (a pre-release, so never "latest" either), whose files are replaced in place.
+  server-release:
+    if: startsWith(github.ref, 'refs/tags/server-v')
+    needs: [server, server-install]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.server.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: tgk-server
+          path: dist
+      # Fails if the release already exists: published versions are never overwritten.
+      - name: Create release
+        run: |
+          scripts/changelog.sh --file docs/SERVER-CHANGELOG.md "$VERSION" > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "TGK Server $VERSION" --notes-file notes.md --latest=false
+      # tgk-server-manage reads download/server/tgk-server.version. The pointer is never deleted or recreated (servers
+      # and first installs would find nothing for a while): only its two files are replaced. Created on first use.
+      - name: Update the server pointer release
+        run: |
+          notes="Points installed servers to the newest sync server release, now [server-v$VERSION](https://github.com/$GITHUB_REPOSITORY/releases/tag/server-v$VERSION). Not a release of its own: every server release replaces its files. Install and updates: docs/SERVER.md."
+          if gh release view server --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload server dist/tgk-server-manage.sh dist/tgk-server.version --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit server --repo "$GITHUB_REPOSITORY" --prerelease --latest=false --notes "$notes"
+          else
+            gh release create server dist/tgk-server-manage.sh dist/tgk-server.version --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --prerelease --latest=false --title "TGK Server (newest)" --notes "$notes"
+          fi
+          [ "$(gh release download server --repo "$GITHUB_REPOSITORY" --pattern tgk-server.version --output -)" = "$VERSION" ]
+      # Clients update from "latest": should it ever not be a client release, put it back on the newest one.
+      - name: Check that latest is still a client release
+        run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name || true)
+          if [[ "$latest" != v* ]]; then
+            client=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 100 \
+              --json tagName --jq '[.[] | select(.tagName | startswith("v"))][0].tagName')
+            echo "::warning::The latest release was '$latest', not a client release; marking $client as latest again."
+            gh release edit "$client" --repo "$GITHUB_REPOSITORY" --latest
+          fi
