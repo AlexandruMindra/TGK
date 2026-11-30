@@ -9,21 +9,28 @@ server only stores ciphertext and never sees passwords or vault keys.
 `tgk-server-manage` installs tgk-server on any systemd-based Linux (Debian, Ubuntu, Fedora…; x86_64 or ARM64), in
 a Proxmox LXC container too, and then looks after it:
 
-- **Updates** every night from the stable releases (never the nightly), within the same MAJOR version. Each update
-  stops the server, snapshots the database, starts the new version and checks that it answers; if it does not, it
-  goes back to the previous version and that snapshot, and skips that version from then on. A new MAJOR version is
-  only announced (`tgk-server-manage status`); install it with `tgk-server-manage update --force` after reading its
-  release notes. The downloads are checked against the release's SHA-256 sums.
+- **Updates** every night (around 04:00) from the server releases, `server-vX.Y.Z` on GitHub: the server has a release
+  line of its own, apart from the client's (its changes: [SERVER-CHANGELOG.md](SERVER-CHANGELOG.md)). Only versions
+  of the same MAJOR are installed by themselves. Each update first checks the downloads against the release's
+  SHA-256 sums and that there is room for a snapshot of the database; then it stops the server, snapshots the
+  database, starts the new version and waits for it to answer with that version (up to `TGK_HEALTH_TIMEOUT` seconds,
+  120 by default). If it does not, the update goes back to the previous version and that snapshot, and skips that
+  version from then on. If the snapshot can't be written (a full disk), the update stops there and the old version
+  goes on. A new MAJOR version is only announced (`tgk-server-manage status`); install it with
+  `tgk-server-manage update --force` after reading its release notes.
 - **Backups** every night to `/var/backups/tgk/daily` (the last 14 by default), made while the server runs.
 - Self-registration is **off** on a new install: invite each user with `tgk-server user create <name>`.
 
 In the container, as root:
 
 ```bash
-curl -fsSLO https://github.com/AlexandruMindra/TGK/releases/latest/download/tgk-server-manage.sh
+curl -fsSLO https://github.com/AlexandruMindra/TGK/releases/download/server/tgk-server-manage.sh
 bash tgk-server-manage.sh install --known-proxy 192.168.1.2     # the address of the reverse proxy (HAProxy, nginx…)
 tgk-server user create alex                                     # prints an invite code for "Create an account"
 ```
+
+(`releases/download/server/` always holds the newest server release's installer and version; the server releases
+themselves are `releases/tag/server-vX.Y.Z`.)
 
 | Option of `install` | |
 |---|---|
@@ -36,18 +43,30 @@ tgk-server user create alex                                     # prints an invi
 Afterwards:
 
 ```
-tgk-server-manage status        Installed and latest version, service, timers, last backup
-tgk-server-manage update        Install the latest stable release now (--force: also a new MAJOR, or a skipped one)
+tgk-server-manage status        Installed, newest and previous version, last update (when, and how it went), service,
+                                timers, last backup
+tgk-server-manage update        Install the newest server release now (--force: also a new MAJOR, or a skipped one)
+tgk-server-manage rollback      Go back to the version before the last update, with the database as it was then
+                                (asks first; --yes: does not ask)
 tgk-server-manage backup        Back up now
 tgk-server-manage uninstall     Remove the service and programs (keeps the database, backups and settings)
 tgk-server <admin command>      users, user create <name>, registration off, ... (as root; runs as the service user)
 ```
 
+`rollback` is for an update that installed fine but misbehaves: it puts back the previous version and the snapshot
+taken before the update, so whatever reached the server since then (new accounts, synced changes, sign-ins) is
+lost there. The database it replaces is snapshotted first (`updates/…-before-rollback-from-X.Y.Z`), and
+the version left is skipped by the nightly update until `tgk-server-manage update --force`.
+
 Settings are in `/etc/tgk/server.env` (`systemctl restart tgk-server` after a change); running `install` again with
-other options updates them. Files: the programs in `/opt/tgk` (the last few versions, for rollbacks), the database in
-`/var/lib/tgk`, backups in `/var/backups/tgk` (`daily/`, and `updates/` for the snapshots taken before updates). The
-service runs as the `tgk` system user. Logs: `journalctl -u tgk-server`, and `journalctl -u tgk-server-update` for
-the updates.
+other options updates them. The file holds `KEY=value` lines, read by systemd and by `tgk-server-manage` (never run
+as a script), so a value may contain spaces, e.g. `TGK_EXTRA_ARGS=--rate-limit 40`. `TGK_HEALTH_TIMEOUT` (seconds,
+120 by default) is how long an updated server has to answer before the update is rolled back. Files: the programs
+in `/opt/tgk` (the last three versions, for rollbacks), the database in `/var/lib/tgk`, backups in
+`/var/backups/tgk` (`daily/`, and `updates/` for the snapshots taken before updates and rollbacks; the last five are
+kept). The service runs as the `tgk` system user. Logs: `journalctl -u tgk-server`, and
+`journalctl -u tgk-server-update` for the updates. Updates also refresh the systemd units and the `tgk-server`
+wrapper (a drop-in such as `tgk-server.service.d/container.conf` is kept).
 
 In an unprivileged LXC without the "nesting" feature, systemd can't set up the service's sandbox; the installer then
 runs the service without it and says so. To keep the sandbox, turn on nesting (Proxmox: the container's Options →
@@ -87,7 +106,8 @@ scripts/publish-server.sh linux-arm64      # or any other runtime identifier
 ```
 
 The published file (about 50 MB) needs no .NET installation, nor any library beyond glibc (no ICU: the server
-runs culture-invariant). Releases carry it for Linux as `tgk-server-linux-x64` and `tgk-server-linux-arm64`.
+runs culture-invariant). The server releases (`server-vX.Y.Z`) carry it for Linux as `tgk-server-linux-x64` and
+`tgk-server-linux-arm64`; `tgk-server --version` prints the version.
 
 ## Run
 
