@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TGK — SSH sessions, files and credentials in one encrypted vault</title>
+  <meta name="description" content="TGK is a free, open-source SSH client for Windows, Linux and macOS: browser-style tabs, split view, SFTP files, an end-to-end encrypted vault synced through your own server, and AI agents on your terms.">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0d0e12">
+  <meta property="og:title" content="TGK — every server, one encrypted vault">
+  <meta property="og:description" content="Free, open-source SSH client with tabs, split view, SFTP and an end-to-end encrypted vault. Windows, Linux, macOS.">
+  <meta property="og:image" content="img/home.png">
+  <link rel="icon" type="image/png" href="img/icon.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap top-in">
+      <a class="brand" href="#top" aria-label="TGK home">
+        <img src="img/icon.png" alt="" width="28" height="28">
+        <span>TGK</span>
+      </a>
+      <nav class="nav" aria-label="Sections">
+        <a href="#features">Features</a>
+        <a href="#download">Download</a>
+        <a href="#sync">Sync server</a>
+        <a href="#changelog">Changelog</a>
+      </nav>
+      <a class="btn btn-ghost btn-sm" href="https://github.com/AlexandruMindra/TGK" rel="noopener">
+        <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+        GitHub
+      </a>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="wrap hero-in">
+        <p class="eyebrow">Free · Open source · MIT license</p>
+        <h1>Every server.<br><span class="grad">One encrypted vault.</span></h1>
+        <p class="lead">TGK is an SSH client with browser-style tabs, split view and SFTP files. Your hosts, keys and settings live in an end-to-end encrypted vault — synced across your devices through a server you run, or kept on one machine.</p>
+        <div class="cta">
+          <a class="btn btn-primary btn-lg" id="hero-download" href="#download">
+            <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a.75.75 0 0 1 .75.75v6.69l2.22-2.22a.75.75 0 1 1 1.06 1.06l-3.5 3.5a.75.75 0 0 1-1.06 0l-3.5-3.5a.75.75 0 1 1 1.06-1.06l2.22 2.22V2.25A.75.75 0 0 1 8 1.5zM2.75 12.5a.75.75 0 0 1 .75.75v.25h9v-.25a.75.75 0 0 1 1.5 0v1a.75.75 0 0 1-.75.75H2.75a.75.75 0 0 1-.75-.75v-1a.75.75 0 0 1 .75-.75z"/></svg>
+            <span id="hero-download-label">Download TGK</span>
+          </a>
+          <a class="btn btn-ghost btn-lg" href="https://github.com/AlexandruMindra/TGK" rel="noopener">View on GitHub</a>
+        </div>
+        <p class="meta"><span id="hero-version">Windows · Linux · macOS</span><span class="sep">·</span><a href="#download">All platforms</a></p>
+        <figure class="shot shot-hero">
+          <img src="img/home.png" alt="TGK: the sidebar with saved hosts in groups, tabs at the top and the quick-connect page" width="1280" height="800">
+        </figure>
+      </div>
+    </section>
+
+    <section class="band" id="features">
+      <div class="wrap">
+        <h2 class="section-title">Everything you do over SSH, <span class="grad">in one place</span></h2>
+        <div class="features">
+          <article class="feat">
+            <div class="feat-ic" aria-hidden="true">⌘</div>
+            <h3>Tabs like a browser</h3>
+            <p>Every tab is a terminal or a host's files. Quick connect with <code>user@host:port</code>, search your saved hosts, drag tabs to reorder.</p>
+          </article>
+          <article class="feat">
+            <div class="feat-ic" aria-hidden="true">▦</div>
+            <h3>Split view</h3>
+            <p>Two, three, four or six sessions side by side. Drag a tab or a host onto a pane, resize the dividers, maximize one.</p>
+          </article>
+          <article class="feat">
+            <div class="feat-ic" aria-hidden="true">›_</div>
+            <h3>A real terminal</h3>
+            <p>xterm-256color and truecolor, vim, htop and tmux, mouse reporting, bracketed paste, wide characters, scrollback.</p>
+          </article>
+          <article class="feat">
+            <div class="feat-ic" aria-hidden="true">⇅</div>
+            <h3>Files over SFTP</h3>
+            <p>Browse, upload by drag and drop, download, and edit text files right in TGK — saved straight to the server.</p>
+          </article>
+          <article class="feat">
+            <div class="feat-ic" aria-hidden="true">⚿</div>
+            <h3>Hosts, keys, jump hosts</h3>
+            <p>Groups and inherited settings, private keys and passwords, jump-host chains and tunnels — configured once, applied everywhere.</p>
+          </article>
+          <article class="feat">
+            <div class="feat-ic" aria-hidden="true">✦</div>
+            <h3>AI agents, on your terms</h3>
+            <p>Let Claude Code and other MCP clients work on the hosts you open to them: Off, Read only, Ask or Full. Agents never see a password or key.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="band band-alt">
+      <div class="wrap split">
+        <div>
+          <p class="eyebrow">Zero knowledge</p>
+          <h2 class="section-title left">Not even the server admin <span class="grad">can read your vault</span></h2>
+          <ul class="checks">
+            <li>Your password never leaves your device.</li>
+            <li>PBKDF2-SHA256 with 600,000 iterations, then HKDF.</li>
+            <li>Every host, group, identity and known host sealed separately with AES-256-GCM.</li>
+            <li>Sign-in with a password plus an authenticator app (TOTP).</li>
+            <li>The server stores only opaque blobs, a verifier and hashed session tokens.</li>
+          </ul>
+        </div>
+        <figure class="shot">
+          <img src="img/host-options.png" alt="Host settings in TGK: identity, jump host, tunnels and terminal options" width="1280" height="800" loading="lazy">
+        </figure>
+      </div>
+    </section>
+
+    <section class="band">
+      <div class="wrap split split-rev">
+        <figure class="shot">
+          <img src="img/files.png" alt="A Files tab in TGK: a folder on a server, with upload and the built-in editor" width="1280" height="800" loading="lazy">
+        </figure>
+        <div>
+          <p class="eyebrow">Files</p>
+          <h2 class="section-title left">Your servers' files. <span class="grad">Right there.</span></h2>
+          <p class="body">A Files tab per host, through the same jump hosts and credentials as the terminal. Drop files to upload them, edit configs in place, copy between two servers in a split view — permissions and owners kept.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="band band-alt" id="download">
+      <div class="wrap">
+        <h2 class="section-title">Download <span class="grad">TGK</span></h2>
+        <p class="sub center" id="release-line">The latest release, straight from GitHub. TGK updates itself, checksum-verified.</p>
+        <div class="downloads">
+          <article class="dl" data-os="windows">
+            <div class="dl-head">
+              <svg class="os" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.1 10.4 4v7.2H3V5.1zm0 13.8 7.4 1.1v-7.1H3v6zm8.3 1.2L21 21.5v-8.6h-9.7v7.2zm0-16.2v7.3H21V2.5l-9.7 1.4z"/></svg>
+              <h3>Windows</h3>
+            </div>
+            <p class="dl-note">Windows 10 and 11, x64. Installs for your user, no admin rights.</p>
+            <a class="btn btn-primary" data-asset="TGK-win-x64-setup.exe" href="https://github.com/AlexandruMindra/TGK/releases/latest/download/TGK-win-x64-setup.exe">Installer (.exe)</a>
+            <a class="alt" data-asset="TGK-win-x64.zip" href="https://github.com/AlexandruMindra/TGK/releases/latest/download/TGK-win-x64.zip">Portable .zip</a>
+          </article>
+          <article class="dl" data-os="linux">
+            <div class="dl-head">
+              <svg class="os" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c-2 0-3.3 1.7-3.3 4.2 0 1.3.2 2-.6 3.3-.9 1.4-2.6 3.3-2.6 6 0 .9.2 1.6.5 2.2-.8.4-1.6 1-1.6 1.8 0 1.1 1.6 1.6 3.4 1.9 1 .2 2 .6 2.9.6.8 0 1.3-.3 1.4-.5h1.8c.1.2.6.5 1.4.5.9 0 1.9-.4 2.9-.6 1.8-.3 3.4-.8 3.4-1.9 0-.8-.8-1.4-1.6-1.8.3-.6.5-1.3.5-2.2 0-2.7-1.7-4.6-2.6-6-.8-1.3-.6-2-.6-3.3C15.3 3.7 14 2 12 2zm-1.6 4.1c.4 0 .7.5.7 1.1 0 .6-.3 1.1-.7 1.1s-.7-.5-.7-1.1c0-.6.3-1.1.7-1.1zm3.2 0c.4 0 .7.5.7 1.1 0 .6-.3 1.1-.7 1.1s-.7-.5-.7-1.1c0-.6.3-1.1.7-1.1zM12 9.3c.9 0 2 .6 2 1.1 0 .4-1.1 1.2-2 1.2s-2-.8-2-1.2c0-.5 1.1-1.1 2-1.1z"/></svg>
+              <h3>Linux</h3>
+            </div>
+            <p class="dl-note">x86_64. AppImage: <code>chmod +x</code> and run.</p>
+            <a class="btn btn-primary" data-asset="TGK-x86_64.AppImage" href="https://github.com/AlexandruMindra/TGK/releases/latest/download/TGK-x86_64.AppImage">AppImage</a>
+            <a class="alt" data-asset="TGK-linux-x64.tar.gz" href="https://github.com/AlexandruMindra/TGK/releases/latest/download/TGK-linux-x64.tar.gz">.tar.gz archive</a>
+          </article>
+          <article class="dl" data-os="mac">
+            <div class="dl-head">
+              <svg class="os" viewBox="0 0 24 24" aria-hidden="true"><path d="M16.4 12.6c0-2.4 2-3.6 2.1-3.7-1.1-1.7-2.9-1.9-3.5-1.9-1.5-.2-2.9.9-3.7.9-.8 0-1.9-.9-3.2-.8-1.6 0-3.1 1-4 2.4-1.7 3-.4 7.3 1.2 9.7.8 1.2 1.8 2.5 3 2.4 1.2 0 1.7-.8 3.1-.8 1.5 0 1.9.8 3.2.8 1.3 0 2.2-1.2 3-2.4.9-1.4 1.3-2.7 1.3-2.8-.1 0-2.5-1-2.5-3.8zM14 5.5c.7-.8 1.1-1.9 1-3-1 0-2.1.7-2.8 1.5-.6.7-1.2 1.8-1 2.9 1.1.1 2.1-.6 2.8-1.4z"/></svg>
+              <h3>macOS</h3>
+            </div>
+            <p class="dl-note">macOS 12 or later. Apple Silicon and Intel.</p>
+            <a class="btn btn-primary" data-asset="TGK-osx-arm64.dmg" href="https://github.com/AlexandruMindra/TGK/releases/latest/download/TGK-osx-arm64.dmg">Apple Silicon (.dmg)</a>
+            <a class="alt" data-asset="TGK-osx-x64.dmg" href="https://github.com/AlexandruMindra/TGK/releases/latest/download/TGK-osx-x64.dmg">Intel (.dmg)</a>
+          </article>
+        </div>
+        <p class="sub center small">Want the newest changes before they are released? <a href="https://github.com/AlexandruMindra/TGK/releases/tag/nightly" rel="noopener">Nightly builds</a>, rebuilt on every change. Or <a href="https://github.com/AlexandruMindra/TGK#development" rel="noopener">build it yourself</a>.</p>
+      </div>
+    </section>
+
+    <section class="band" id="sync">
+      <div class="wrap split">
+        <div>
+          <p class="eyebrow">Sync</p>
+          <h2 class="section-title left">Your server. <span class="grad">Or no server at all.</span></h2>
+          <p class="body">Sync your vault between your devices through <strong>tgk-server</strong>: one small executable and one SQLite file. It installs on any systemd Linux in one command, backs itself up every night and updates itself from its own releases. Or keep the vault on a single machine, protected by a master password.</p>
+          <div class="server-status" id="server-status" hidden>
+            <span class="dot" aria-hidden="true"></span>
+            <span><strong>This server</strong> · <code id="server-host">tgk.aptsolutions.ro</code> · <span id="server-detail"></span></span>
+          </div>
+          <p class="body"><a class="link-arrow" href="https://github.com/AlexandruMindra/TGK/blob/main/docs/SERVER.md" rel="noopener">Host your own sync server</a></p>
+        </div>
+        <figure class="shot">
+          <img src="img/local-vault.png" alt="Signing in to TGK: a sync server account or a vault on this device only" width="1280" height="800" loading="lazy">
+        </figure>
+      </div>
+    </section>
+
+    <section class="band band-alt" id="changelog">
+      <div class="wrap narrow">
+        <h2 class="section-title">What's new</h2>
+        <p class="sub center">Live from the repository on GitHub.</p>
+        <div class="tabs" role="tablist" aria-label="Changelog">
+          <button class="tab" role="tab" id="tab-app" aria-selected="true" aria-controls="log" data-log="app">TGK app</button>
+          <button class="tab" role="tab" id="tab-server" aria-selected="false" aria-controls="log" data-log="server">Sync server</button>
+        </div>
+        <div class="log" id="log" role="tabpanel" aria-live="polite">
+          <p class="log-status">Loading the changelog…</p>
+        </div>
+        <div class="log-more">
+          <button class="btn btn-ghost" id="log-more" hidden>Show older versions</button>
+          <a class="link-arrow" id="log-source" href="https://github.com/AlexandruMindra/TGK/blob/main/CHANGELOG.md" rel="noopener">Full changelog on GitHub</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="band closing">
+      <div class="wrap center">
+        <h2 class="section-title">Missing a feature? <span class="grad">Build it.</span></h2>
+        <p class="sub center">TGK is free and MIT-licensed. Open an issue, send a pull request, or fork it.</p>
+        <div class="cta center">
+          <a class="btn btn-primary btn-lg" href="https://github.com/AlexandruMindra/TGK" rel="noopener">Star TGK on GitHub</a>
+          <a class="btn btn-ghost btn-lg" href="https://github.com/AlexandruMindra/TGK/issues" rel="noopener">Open an issue</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap foot-in">
+      <span>TGK · MIT license</span>
+      <span><a href="https://github.com/AlexandruMindra/TGK" rel="noopener">GitHub</a> · <a href="https://github.com/AlexandruMindra/TGK/releases" rel="noopener">Releases</a> · <a href="https://github.com/AlexandruMindra/TGK/blob/main/docs/SERVER.md" rel="noopener">Sync server</a></span>
+    </div>
+  </footer>
+</body>
+</html>
