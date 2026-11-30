@@ -128,6 +128,46 @@ public sealed class RemoteVaultServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task PulledItemThisVersionCannotRead_HidesTheStaleCopy_AndIsNeverSavedOver()
+    {
+        var host = new HostEntry { Name = "web", Host = "web.example.com" };
+        string id = Codec.IdOf(host);
+        _server.PutItem(User, id, Seal(host));
+        RemoteVaultService vault = await LoggedInAsync(keep: true);
+        Assert.Single(vault.Current.Hosts);
+
+        // A newer client saves the host in a form this version cannot read.
+        byte[] newer = VaultCrypto.EncryptItem(_vaultKey, id, ItemKinds.Host, new { host = "web.example.com", port = "ssh", futureField = 1 }, TgkJson.Options);
+        _server.PutItem(User, id, newer);
+        await vault.SyncAsync(Ct);
+
+        Assert.Empty(vault.Current.Hosts); // the stale copy is not shown
+        HostEntry stale = host.Clone();
+        stale.Notes = "edited from a stale editor";
+        Assert.Throws<InvalidOperationException>(() => { _ = vault.SaveHostAsync(stale); });
+        Assert.Equal(0, vault.PendingChanges);
+        await vault.SyncAsync(Ct);
+        Assert.Equal(newer, _server.GetItem(User, id)!.Data);
+
+        // Also after a restart from this device's cache.
+        vault.Dispose();
+        RemoteVaultService restarted = NewService();
+        Assert.True(await restarted.TryRestoreSessionAsync(Ct));
+        Assert.Empty(restarted.Current.Hosts);
+        Assert.Throws<InvalidOperationException>(() => { _ = restarted.SaveHostAsync(stale); });
+
+        // A readable version brings it back, editable again.
+        HostEntry fixedUp = host.Clone();
+        fixedUp.Name = "web (readable)";
+        _server.PutItem(User, id, Seal(fixedUp));
+        await restarted.SyncAsync(Ct);
+        Assert.Equal("web (readable)", Assert.Single(restarted.Current.Hosts).Name);
+        fixedUp.Notes = "edited";
+        await restarted.SaveHostAsync(fixedUp);
+        Assert.Equal("edited", VaultItems_Decrypt<HostEntry>(_server.GetItem(User, id)!).Notes);
+    }
+
+    [Fact]
     public async Task Workspace_SyncsToAnotherDevice()
     {
         RemoteVaultService deviceA = await LoggedInAsync();

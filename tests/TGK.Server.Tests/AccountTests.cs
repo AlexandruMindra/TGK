@@ -20,7 +20,8 @@ public sealed class AccountTests(ServerFixture server) : IClassFixture<ServerFix
     {
         var info = await (await server.Client().GetAsync("/api/info")).ReadAsync<InfoResponse>();
         Assert.Equal("tgk-server", info.Name);
-        Assert.Equal(1, info.Protocol);
+        Assert.Equal(ProtocolConstants.Version, info.Protocol);
+        Assert.Equal(ProtocolConstants.MinClientVersion, info.MinClientProtocol);
         Assert.Matches(@"^\d+\.\d+\.\d+$", info.Version);
     }
 
@@ -92,11 +93,32 @@ public sealed class AccountTests(ServerFixture server) : IClassFixture<ServerFix
     public async Task MalformedBodies_AreValidationErrors()
     {
         var client = server.Client();
-        var missingField = await client.PostAsync("/api/login", new StringContent("""{"username":"x"}""", Encoding.UTF8, "application/json"));
-        await missingField.AssertErrorAsync(HttpStatusCode.BadRequest, ErrorCodes.ValidationFailed);
-        var notJson = await client.PostAsync("/api/login", new StringContent("{", Encoding.UTF8, "application/json"));
-        await notJson.AssertErrorAsync(HttpStatusCode.BadRequest, ErrorCodes.ValidationFailed);
+        string[] messages =
+        [
+            await PostLogin("""{"username":"x"}"""), // a required field is missing
+            await PostLogin("{"),
+            await PostLogin(""),
+        ];
+        string wrongType = await PostLogin("""{"username":"x","authKey":5}""");
+        Assert.Contains("$.authKey", wrongType);
+
+        // The messages do not echo framework internals (.NET type or parameter names).
+        foreach (string message in messages.Append(wrongType))
+        {
+            Assert.DoesNotContain("TGK.", message);
+            Assert.DoesNotContain("System.", message);
+            Assert.DoesNotContain("LoginRequest", message);
+        }
         await (await client.GetAsync("/api/nope")).AssertErrorAsync(HttpStatusCode.NotFound, ErrorCodes.NotFound);
+
+        async Task<string> PostLogin(string body)
+        {
+            var response = await client.PostAsync("/api/login", new StringContent(body, Encoding.UTF8, "application/json"));
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            var error = await response.ReadAsync<ErrorResponse>();
+            Assert.Equal(ErrorCodes.ValidationFailed, error.Error);
+            return error.Message;
+        }
     }
 
     [Fact]
@@ -153,11 +175,14 @@ public sealed class AccountTests(ServerFixture server) : IClassFixture<ServerFix
     {
         var user = await server.RegisterAsync();
         await (await server.LoginAsync(user, null)).AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.TotpRequired);
-        await (await server.LoginAsync(user, server.WrongCode(user.Secret))).AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.TotpInvalid);
+        // Without a code a wrong password gets the same answer: nothing tells a guesser whether the password was right.
+        await (await server.LoginAsync(user, null, authKey: RandomNumberGenerator.GetBytes(32))).AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.TotpRequired);
+        // A wrong code and a wrong password are indistinguishable too.
+        await (await server.LoginAsync(user, server.WrongCode(user.Secret))).AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.InvalidCredentials);
 
         string code = server.NextCode(user.Secret);
         Assert.Equal(HttpStatusCode.OK, (await server.LoginAsync(user, code)).StatusCode);
-        await (await server.LoginAsync(user, code)).AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.TotpInvalid); // replay
+        await (await server.LoginAsync(user, code)).AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.InvalidCredentials); // replay
     }
 
     [Fact]
@@ -186,7 +211,26 @@ public sealed class AccountTests(ServerFixture server) : IClassFixture<ServerFix
 
         var enrolled = user with { Secret = secret };
         await server.SignInAsync(enrolled);
-        await (await server.LoginAsync(user, server.NextCode(user.Secret))).AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.TotpInvalid);
+        await (await server.LoginAsync(user, server.NextCode(user.Secret))).AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.InvalidCredentials);
+    }
+
+    [Fact]
+    public async Task Login_WaitingForANewAuthenticator_IsLockedForEveryNetworkAfterRepeatedFailures()
+    {
+        // While the authenticator is reset the password alone counts, so failures from all networks add up.
+        var user = await server.RegisterAsync();
+        server.Store.ResetTotp(user.UserId);
+        for (int i = 0; i < LoginThrottle.MaxFailures; i++)
+        {
+            var guess = server.Client();
+            guess.DefaultRequestHeaders.Add("X-Test-Client-Ip", $"203.0.113.{i + 1}");
+            var response = await guess.PostJsonAsync("/api/login", new LoginRequest(user.Username, RandomNumberGenerator.GetBytes(32), "d", "p"));
+            await response.AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.InvalidCredentials);
+        }
+        var owner = server.Client();
+        owner.DefaultRequestHeaders.Add("X-Test-Client-Ip", "198.51.100.7");
+        await (await owner.PostJsonAsync("/api/login", new LoginRequest(user.Username, user.AuthKey, "d", "p")))
+            .AssertErrorAsync(HttpStatusCode.TooManyRequests, ErrorCodes.RateLimited);
     }
 
     [Fact]
@@ -206,6 +250,26 @@ public sealed class AccountTests(ServerFixture server) : IClassFixture<ServerFix
 
         server.Clock.Advance(LoginThrottle.LockoutDuration);
         await server.SignInAsync(user);
+    }
+
+    [Fact]
+    public async Task Lockout_FromOneNetwork_DoesNotLockTheUserOutElsewhere()
+    {
+        var user = await server.RegisterAsync();
+        const string attacker = "2001:db8:bad:1::66", home = "198.51.100.9";
+        for (int i = 0; i < LoginThrottle.MaxFailures; i++)
+        {
+            await (await server.LoginAsync(user, "000000", authKey: RandomNumberGenerator.GetBytes(32), ip: attacker))
+                .AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.InvalidCredentials);
+        }
+        await (await server.LoginAsync(user, server.NextCode(user.Secret), ip: attacker)).AssertErrorAsync(HttpStatusCode.TooManyRequests, ErrorCodes.RateLimited);
+        // The rest of the attacker's /64 is locked too, but the user signs in, and changes the password, from home.
+        await (await server.LoginAsync(user, server.NextCode(user.Secret), ip: "2001:db8:bad:1:ffff::1"))
+            .AssertErrorAsync(HttpStatusCode.TooManyRequests, ErrorCodes.RateLimited);
+        Assert.Equal(HttpStatusCode.OK, (await server.LoginAsync(user, server.NextCode(user.Secret), ip: home)).StatusCode);
+        var change = new ChangePasswordRequest(user.AuthKey, server.NextCode(user.Secret), RandomNumberGenerator.GetBytes(32),
+            RandomNumberGenerator.GetBytes(16), KdfParams.Default, RandomNumberGenerator.GetBytes(61));
+        Assert.Equal(HttpStatusCode.NoContent, (await server.Client(user.Token, home).PostJsonAsync("/api/account/password", change)).StatusCode);
     }
 
     [Fact]

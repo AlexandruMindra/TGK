@@ -90,6 +90,7 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
 
     public event Action? Changed;
     public event Action<string>? SessionEnded;
+    public event Action<string>? Notice;
 
     public VaultMode Mode => VaultMode.Server;
     public bool IsLoggedIn { get { lock (_gate) return _session is not null; } }
@@ -170,6 +171,7 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
 
         try
         {
+            CheckCompatible(await _api.SendAsync<InfoResponse>(baseUri, HttpMethod.Get, "info", null, null, ct).ConfigureAwait(false));
             PreloginResponse prelogin = await _api.SendAsync<PreloginResponse>(baseUri, HttpMethod.Post, "prelogin", new PreloginRequest(username), null, ct).ConfigureAwait(false);
             CheckKdf(prelogin.Salt, prelogin.Kdf);
             (byte[] authKey, byte[] kek) = await Task.Run(() => VaultCrypto.DeriveKeys(password, prelogin.Salt, prelogin.Kdf), ct).ConfigureAwait(false);
@@ -253,6 +255,7 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
         vaultKey = vaultKey is null ? VaultCrypto.NewVaultKey() : (byte[])vaultKey.Clone();
         try
         {
+            CheckCompatible(await _api.SendAsync<InfoResponse>(baseUri, HttpMethod.Get, "info", null, null, ct).ConfigureAwait(false));
             var request = new RegisterRequest(username, authKey, salt, kdf, VaultCrypto.WrapVaultKey(kek, vaultKey), totpSecret,
                 totpCode.Trim(), _options.DeviceName, _options.Platform, string.IsNullOrWhiteSpace(inviteCode) ? null : inviteCode.Trim());
             RegisterResponse response = await _api.SendAsync<RegisterResponse>(baseUri, HttpMethod.Post, "register", request, null, ct).ConfigureAwait(false);
@@ -261,7 +264,7 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
                 Revision = response.Revision,
             };
             foreach ((string id, byte[] data) in items)
-                session.Pending[id] = data;
+                Queue(session, id, data, new ItemBase(0, null)); // a new account: nothing to collide with
             await ActivateAsync(session, BuildVault(session), persist: true, pullNow: false).ConfigureAwait(false);
             return LoginResult.Ok;
         }
@@ -317,7 +320,11 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
                 session.Items[item.Id] = item;
         }
         foreach (PendingChange change in cache.Pending)
+        {
             session.Pending[change.Id] = change.Data;
+            if (change.BaseRevision is { } revision)
+                session.Bases[change.Id] = new ItemBase(revision, change.BaseData);
+        }
         foreach ((string id, DateTimeOffset at) in cache.LastConnected)
             session.LastConnected[id] = at;
     }
@@ -583,7 +590,7 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
                 return Task.CompletedTask;
 
             foreach ((string id, byte[]? data) in sealedChanges)
-                session.Pending[id] = data;
+                Queue(session, id, data);
             session.CacheDirty = true;
             Publish(next);
             pushed = session.PushDone.Task;
@@ -663,9 +670,18 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
 
             try
             {
+                await EnsureCompatibleAsync(session, ct).ConfigureAwait(false);
                 await PushAsync(session, ct).ConfigureAwait(false);
                 if (pull)
+                {
                     await PullAsync(session, ct).ConfigureAwait(false);
+                    if (DateTimeOffset.UtcNow >= session.NextManifestCheck)
+                    {
+                        if (await VerifyManifestAsync(session, ct).ConfigureAwait(false))
+                            await PushAsync(session, ct).ConfigureAwait(false); // what the server lost goes back now
+                        session.NextManifestCheck = DateTimeOffset.UtcNow + ManifestInterval;
+                    }
+                }
                 session.Failures = 0;
                 lock (_gate)
                 {
@@ -729,6 +745,7 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
             workspaceQueued = _session == session && session.Pending.ContainsKey(session.Codec.WorkspaceId);
         if (workspaceQueued)
             await PullAsync(session, ct).ConfigureAwait(false);
+        int conflictRounds = 0;
         while (true)
         {
             List<VaultChange> batch;
@@ -736,12 +753,13 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
             {
                 if (_session != session || session.Pending.Count == 0)
                     return;
-                batch = TakeBatch(session.Pending);
+                batch = TakeBatch(session);
             }
 
             VaultPushResponse response = await _api.SendAsync<VaultPushResponse>(session.BaseUri, HttpMethod.Post, "vault", new VaultPushRequest(batch), session.Token, ct).ConfigureAwait(false);
 
             var sent = batch.ToDictionary(c => c.Id, c => c.Data);
+            var notices = new List<string>();
             lock (_gate)
             {
                 if (_session != session)
@@ -750,30 +768,84 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
                 {
                     if (!sent.TryGetValue(applied.Id, out byte[]? data))
                         continue;
-                    // Changed again while the push was in flight? Then the newer edit stays queued.
                     if (session.Pending.TryGetValue(applied.Id, out byte[]? queued) && ReferenceEquals(queued, data))
-                        session.Pending.Remove(applied.Id);
+                        Unqueue(session, applied.Id);
+                    else if (session.Pending.ContainsKey(applied.Id))
+                        session.Bases[applied.Id] = new ItemBase(applied.Revision, data); // changed again in flight: the newer edit builds on this push
                     if (data is null)
                         session.Items.Remove(applied.Id);
                     else
                         session.Items[applied.Id] = new CachedItem(applied.Id, applied.Revision, data);
                 }
+                if (response.Conflicts is { Count: > 0 } conflicts)
+                {
+                    VaultData next = _current.ShallowCopy();
+                    foreach (VaultItem current in conflicts)
+                    {
+                        if (sent.ContainsKey(current.Id))
+                            Resolve(session, next, current, notices);
+                    }
+                    Publish(next);
+                }
                 session.CacheDirty = true;
             }
+            RaiseNotices(notices);
+            // Merged changes go out again with their new base; give up for now if other devices keep changing them.
+            if (response.Conflicts is { Count: > 0 } && ++conflictRounds >= MaxConflictRounds)
+                return;
         }
     }
 
-    private static List<VaultChange> TakeBatch(Dictionary<string, byte[]?> pending)
+    private const int MaxConflictRounds = 5;
+
+    /// <summary>How often a pull also compares the server's item list (<see cref="VerifyManifestAsync"/>); also at each session start.</summary>
+    private static readonly TimeSpan ManifestInterval = TimeSpan.FromMinutes(15);
+
+    /// <summary>
+    /// A pending change the server refused because the item changed since its base: takes the server's version as the
+    /// new base, merges this device's change into it (<see cref="SyncMerge"/>) and shows the result in
+    /// <paramref name="vault"/>. Caller holds <see cref="_gate"/>.
+    /// </summary>
+    private static void Resolve(Session session, VaultData vault, VaultItem current, List<string> notices)
+    {
+        string id = current.Id;
+        byte[]? remote = current.Deleted ? null : current.Data;
+        if (remote is null)
+            session.Items.Remove(id);
+        else
+            session.Items[id] = new CachedItem(id, current.Revision, remote);
+        if (!session.Pending.TryGetValue(id, out byte[]? local))
+        {
+            TryApply(vault, session, id, remote);
+            return;
+        }
+        byte[]? baseData = session.Bases.TryGetValue(id, out ItemBase? based) ? based.Data : null;
+        SyncMerge.Outcome outcome = SyncMerge.Merge(session.VaultKey, id, baseData, local, remote);
+        if (outcome.SameAsRemote)
+        {
+            Unqueue(session, id);
+        }
+        else
+        {
+            session.Pending[id] = outcome.Data;
+            session.Bases[id] = new ItemBase(current.Revision, remote);
+        }
+        TryApply(vault, session, id, outcome.SameAsRemote ? remote : outcome.Data);
+        if (outcome.Notice is { } notice)
+            notices.Add(notice);
+    }
+
+    private static List<VaultChange> TakeBatch(Session session)
     {
         const long budget = ProtocolConstants.MaxRequestBytes / 2; // base64 grows data by a third
         var batch = new List<VaultChange>();
         long bytes = 0;
-        foreach ((string id, byte[]? data) in pending)
+        foreach ((string id, byte[]? data) in session.Pending)
         {
             long size = (data?.Length ?? 0) + id.Length + 64;
             if (batch.Count == ProtocolConstants.MaxChangesPerRequest || (batch.Count > 0 && bytes + size > budget))
                 break;
-            batch.Add(new VaultChange(id, data));
+            batch.Add(new VaultChange(id, data, session.Bases.TryGetValue(id, out ItemBase? based) ? based.Revision : null));
             bytes += size;
         }
         return batch;
@@ -782,7 +854,21 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
     /// <summary>Downloads the changes since the last pull, page by page, and shows those without a pending local edit.</summary>
     private async Task PullAsync(Session session, CancellationToken ct)
     {
-        bool reset = false;
+        var notices = new List<string>();
+        try
+        {
+            if (await PullPagesAsync(session, notices, ct).ConfigureAwait(false))
+                await ResyncAfterRestoreAsync(session, null, notices, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            RaiseNotices(notices);
+        }
+    }
+
+    /// <summary>The pull itself; returns true (and stops) when the server's revision went backwards: it was restored.</summary>
+    private async Task<bool> PullPagesAsync(Session session, List<string> notices, CancellationToken ct)
+    {
         while (true)
         {
             long since;
@@ -792,38 +878,144 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
             lock (_gate)
             {
                 if (_session != session)
-                    return;
+                    return false;
                 if (pull.Revision < since)
                 {
-                    // The server's revision went backwards: its database was restored from a backup. Download it all
-                    // again and push our copy of every item back, so the changes the backup lacks are restored.
-                    CoreLog.Warn($"The server's vault revision went back from {since} to {pull.Revision}; resyncing everything.");
-                    foreach (CachedItem item in session.Items.Values)
-                        session.Pending.TryAdd(item.Id, item.Data);
-                    session.Items.Clear();
-                    session.Revision = 0;
-                    session.CacheDirty = true;
-                    reset = true;
-                    continue;
+                    CoreLog.Warn($"The server's vault revision went back from {since} to {pull.Revision}: it was restored from a backup.");
+                    return true;
                 }
-                if (ApplyPulled(session, _current, pull) is { } next)
+                if (ApplyPulled(session, _current, pull, notices) is { } next)
                     Publish(next);
             }
             if (!pull.HasMore)
-                break;
+                return false;
         }
-        if (reset)
-            session.Wake.Release();
+    }
+
+    /// <summary>
+    /// Compares what this device synced with the server's list of items (<see cref="VaultManifestResponse"/>): a server
+    /// restored from an older backup lacks items, or has older revisions of items, that this device already has, or
+    /// this device missed items whose revision it thinks it saw. Then <see cref="ResyncAfterRestoreAsync"/>. Returns
+    /// whether it had to resync.
+    /// </summary>
+    private async Task<bool> VerifyManifestAsync(Session session, CancellationToken ct)
+    {
+        VaultManifestResponse manifest = await FetchManifestAsync(session, ct).ConfigureAwait(false);
+        lock (_gate)
+        {
+            if (_session != session)
+                return false;
+            var server = new Dictionary<string, ManifestEntry>(manifest.Items.Count);
+            foreach (ManifestEntry entry in manifest.Items)
+                server[entry.Id] = entry;
+            int older = session.Items.Values.Count(item => !server.TryGetValue(item.Id, out ManifestEntry? entry) || entry.Revision < item.Revision);
+            int missed = manifest.Items.Count(entry => entry.Revision <= session.Revision
+                && (session.Items.TryGetValue(entry.Id, out CachedItem? item) ? item.Revision < entry.Revision : !entry.Deleted));
+            if (older == 0 && missed == 0)
+                return false;
+            CoreLog.Warn($"The server's vault does not match what this device synced ({older} item(s) older or missing there, {missed} not seen here): it was probably restored from a backup.");
+        }
+        var notices = new List<string>();
+        try
+        {
+            await ResyncAfterRestoreAsync(session, manifest, notices, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            RaiseNotices(notices);
+        }
+        return true;
+    }
+
+    private Task<VaultManifestResponse> FetchManifestAsync(Session session, CancellationToken ct) =>
+        _api.SendAsync<VaultManifestResponse>(session.BaseUri, HttpMethod.Get, "vault/manifest", null, session.Token, ct);
+
+    /// <summary>
+    /// The server was restored from an older backup: downloads its vault again in full, and uploads again from this
+    /// device only the items it lost entirely (with base revision 0, so one created again meanwhile is merged, not
+    /// overwritten). Everything else stays as the server has it now: revisions are reused after a restore, so they
+    /// cannot tell whether the server's copy is the backup's or a newer edit another device made since, and pushing
+    /// this device's copy could undo that edit (or the restore the admin wanted). Unsent edits made here keep their
+    /// base and are merged as usual. The user is told what went back.
+    /// </summary>
+    private async Task ResyncAfterRestoreAsync(Session session, VaultManifestResponse? manifest, List<string> notices, CancellationToken ct)
+    {
+        manifest ??= await FetchManifestAsync(session, ct).ConfigureAwait(false);
+        List<CachedItem> before;
+        int lost = 0;
+        lock (_gate)
+        {
+            if (_session != session)
+                return;
+            var onServer = new HashSet<string>(manifest.Items.Select(e => e.Id), StringComparer.Ordinal);
+            before = [.. session.Items.Values];
+            foreach (CachedItem item in before)
+            {
+                if (onServer.Contains(item.Id) || session.Pending.ContainsKey(item.Id))
+                    continue;
+                Queue(session, item.Id, item.Data, new ItemBase(0, null));
+                lost++;
+            }
+            session.Items.Clear();
+            session.Revision = 0;
+            session.CacheDirty = true;
+        }
+        if (await PullPagesAsync(session, notices, ct).ConfigureAwait(false))
+            return; // restored again meanwhile: the next sync starts over
+        int reverted;
+        lock (_gate)
+        {
+            if (_session != session)
+                return;
+            reverted = before.Count(item => !session.Pending.ContainsKey(item.Id)
+                && !(session.Items.TryGetValue(item.Id, out CachedItem? now) && now.Data.AsSpan().SequenceEqual(item.Data)));
+        }
+        if (reverted > 0 || lost > 0)
+        {
+            notices.Add("The sync server was restored from an older backup." +
+                (reverted > 0 ? $" {reverted} entr{(reverted == 1 ? "y is" : "ies are")} back to the server's older version." : "") +
+                (lost > 0 ? $" {lost} entr{(lost == 1 ? "y" : "ies")} it had lost {(lost == 1 ? "was" : "were")} uploaded again from this device." : ""));
+        }
+        session.Wake.Release();
+    }
+
+    /// <summary>
+    /// Checks once per session that the server speaks a protocol this client syncs with (it keeps every device's
+    /// edits apart), and that it accepts this client.
+    /// </summary>
+    private async Task EnsureCompatibleAsync(Session session, CancellationToken ct)
+    {
+        if (session.ServerChecked)
+            return;
+        InfoResponse info = await _api.SendAsync<InfoResponse>(session.BaseUri, HttpMethod.Get, "info", null, null, ct).ConfigureAwait(false);
+        CheckCompatible(info);
+        session.ServerChecked = true;
+    }
+
+    /// <exception cref="VaultException">The server is not a TGK server, too old for this client, or this client too old for it.</exception>
+    private static void CheckCompatible(InfoResponse info)
+    {
+        if (info.Name != ProtocolConstants.ServerName)
+            throw new VaultException(VaultError.IncompatibleServer, "This is not a TGK server.");
+        if (info.Protocol < ProtocolConstants.MinServerVersion)
+        {
+            throw new VaultException(VaultError.IncompatibleServer,
+                $"This server runs an older tgk-server ({info.Version}) that cannot keep edits from different devices apart. Ask its administrator to update it; nothing was synced.");
+        }
+        if (info.MinClientProtocol > ProtocolConstants.Version)
+            throw new VaultException(VaultError.ClientOutdated, "This server needs a newer version of TGK: update the app on this device to sync.");
     }
 
     private Task<VaultPullResponse> FetchAsync(Session session, long since, CancellationToken ct) =>
         _api.SendAsync<VaultPullResponse>(session.BaseUri, HttpMethod.Get, $"vault?since={since}", null, session.Token, ct);
 
     /// <summary>
-    /// Records pulled items as server state and applies those without a queued local edit (which wins until pushed)
-    /// to a copy of <paramref name="vault"/>. Returns the copy, or null when nothing visible changed (or no vault was given).
+    /// Records pulled items as server state and applies them to a copy of <paramref name="vault"/>. An item with a
+    /// queued local edit is merged with it (<see cref="SyncMerge"/>; the merge stays queued, now based on the pulled
+    /// version); a queued edit without a known base wins until pushed, except saved tabs another device saved later.
+    /// Returns the copy, or null when nothing visible changed (or no vault was given).
     /// </summary>
-    private static VaultData? ApplyPulled(Session session, VaultData? vault, VaultPullResponse pull)
+    private static VaultData? ApplyPulled(Session session, VaultData? vault, VaultPullResponse pull, List<string>? notices = null)
     {
         VaultData? next = null;
         foreach (VaultItem item in pull.Items)
@@ -837,10 +1029,28 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
                 session.Items[item.Id] = new CachedItem(item.Id, item.Revision, data);
             if (session.Pending.TryGetValue(item.Id, out byte[]? queued))
             {
-                // A queued edit wins until it is pushed, except saved tabs that another device saved later.
-                if (!session.Codec.IsNewerWorkspace(item.Id, data, queued))
-                    continue;
-                session.Pending.Remove(item.Id);
+                if (session.Bases.TryGetValue(item.Id, out ItemBase? based))
+                {
+                    SyncMerge.Outcome outcome = SyncMerge.Merge(session.VaultKey, item.Id, based.Data, queued, data);
+                    if (outcome.Notice is { } notice)
+                        notices?.Add(notice);
+                    if (outcome.SameAsRemote)
+                    {
+                        Unqueue(session, item.Id);
+                    }
+                    else
+                    {
+                        session.Pending[item.Id] = outcome.Data;
+                        session.Bases[item.Id] = new ItemBase(item.Revision, data);
+                        data = outcome.Data; // show the merge
+                    }
+                }
+                else
+                {
+                    if (!session.Codec.IsNewerWorkspace(item.Id, data, queued))
+                        continue;
+                    Unqueue(session, item.Id);
+                }
             }
             if (vault is null)
                 continue;
@@ -852,17 +1062,22 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
         return next;
     }
 
-    /// <summary>Applies one item; a host gets this device's last-connected time (which is not synced).</summary>
+    /// <summary>
+    /// Applies one item; a host gets this device's last-connected time (which is not synced). An item this version
+    /// cannot read hides its stale local copy and cannot be saved over (see <see cref="VaultItems.ApplyOrHide"/>);
+    /// its sealed copy stays in <see cref="Session.Items"/>, so it is kept as the server has it.
+    /// </summary>
     private static void TryApply(VaultData vault, Session session, string id, byte[]? data)
     {
         try
         {
-            if (session.Codec.Apply(vault, id, data) is HostEntry host && session.LastConnected.TryGetValue(id, out DateTimeOffset at))
+            if (session.Codec.ApplyOrHide(vault, id, data) is HostEntry host && session.LastConnected.TryGetValue(id, out DateTimeOffset at))
                 host.LastConnected = at; // a fresh entity, not shared with any snapshot yet
         }
         catch (Exception ex) when (ex is CryptographicException or JsonException)
         {
-            CoreLog.Warn($"Skipping unreadable vault item {id}: {ex.Message}");
+            CoreLog.Warn($"Vault item {id} cannot be read by this version (from a newer TGK, or damaged): {ex.Message} "
+                + "It is hidden here and kept unchanged on the server; it cannot be edited until TGK is updated.");
         }
     }
 
@@ -947,7 +1162,9 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
         UserId = session.UserId,
         Revision = withItems ? session.Revision : 0,
         Items = withItems ? [.. session.Items.Values] : [],
-        Pending = [.. session.Pending.Select(p => new PendingChange(p.Key, p.Value))],
+        Pending = [.. session.Pending.Select(p => session.Bases.TryGetValue(p.Key, out ItemBase? b)
+            ? new PendingChange(p.Key, p.Value, b.Revision, b.Data)
+            : new PendingChange(p.Key, p.Value))],
         LastConnected = new Dictionary<string, DateTimeOffset>(session.LastConnected),
     };
 
@@ -992,6 +1209,37 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
 
     private void RaiseChanged() => Changed?.Invoke();
 
+    /// <summary>Raises <see cref="Notice"/> for each message (and logs it). Caller must not hold <see cref="_gate"/>.</summary>
+    private void RaiseNotices(List<string> notices)
+    {
+        foreach (string notice in notices)
+        {
+            CoreLog.Warn($"Vault sync: {notice}");
+            Notice?.Invoke(notice);
+        }
+    }
+
+    /// <summary>The server's version of an item that a pending change was made on (revision 0, no data: none).</summary>
+    private sealed record ItemBase(long Revision, byte[]? Data);
+
+    /// <summary>
+    /// Queues a local change. The first unsent change of an item records what it was based on (<paramref name="based"/>,
+    /// or the server's item as this device knows it); later edits before the push keep that base. Caller holds <see cref="_gate"/>.
+    /// </summary>
+    private static void Queue(Session session, string id, byte[]? data, ItemBase? based = null)
+    {
+        if (!session.Bases.ContainsKey(id))
+            session.Bases[id] = based ?? (session.Items.TryGetValue(id, out CachedItem? item) ? new ItemBase(item.Revision, item.Data) : new ItemBase(0, null));
+        session.Pending[id] = data;
+    }
+
+    /// <summary>Caller holds <see cref="_gate"/>.</summary>
+    private static void Unqueue(Session session, string id)
+    {
+        session.Pending.Remove(id);
+        session.Bases.Remove(id);
+    }
+
     /// <summary>One signed-in session; replaced wholesale on login/logout so late completions of an old one are ignored.</summary>
     private sealed class Session(Uri baseUri, string username, string userId, string sessionId, string token, byte[] vaultKey, bool keep)
     {
@@ -1009,10 +1257,16 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
         public SemaphoreSlim Wake { get; } = new(0);
         public int Failures { get; set; } // sync loop / _syncLock only
 
+        public bool ServerChecked { get; set; } // sync loop / _syncLock only: the server speaks our protocol
+        public DateTimeOffset NextManifestCheck { get; set; } // sync loop / _syncLock only
+
         // Guarded by the service's _gate.
         public long Revision { get; set; }
         public Dictionary<string, CachedItem> Items { get; } = [];
         public Dictionary<string, byte[]?> Pending { get; } = [];
+
+        /// <summary>For each pending change, the server's item it was made on (missing: pushed unconditionally).</summary>
+        public Dictionary<string, ItemBase> Bases { get; } = [];
         public Dictionary<string, DateTimeOffset> LastConnected { get; } = []; // item id -> when this device last connected
         public TaskCompletionSource PushDone { get; set; } = NewCompletion();
         public bool CacheDirty { get; set; }

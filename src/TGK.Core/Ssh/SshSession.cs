@@ -557,6 +557,9 @@ public sealed class SshSession : IDisposable
             TunnelStatus status;
             try
             {
+                // A tunnel type of a newer version is never started as some other type.
+                if (!forward.IsKnownKind)
+                    throw new NotSupportedException("This tunnel type comes from a newer version of TGK; update TGK to use it.");
                 ForwardedPort port = forward.Kind switch
                 {
                     ForwardKind.Local => new ForwardedPortLocal(forward.BindAddress, (uint)forward.BindPort, forward.DestinationHost!, (uint)forward.DestinationPort!.Value),

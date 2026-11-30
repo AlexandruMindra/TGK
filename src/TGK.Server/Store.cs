@@ -37,7 +37,15 @@ public sealed class Store(Db db, TimeProvider clock)
     /// <summary>PBKDF2 cost of the stored verifier; not persisted per user, so only the test assembly lowers it.</summary>
     public static int VerifierIterations { get; internal set; } = 100_000;
     public const long DefaultPullPageBytes = 4 * 1024 * 1024;
+
+    /// <summary>Sliding expiry: a session not used for this long ends.</summary>
     public static readonly TimeSpan SessionLifetime = TimeSpan.FromDays(30);
+
+    /// <summary>
+    /// Absolute expiry: a session ends this long after sign-in however often it is used, so a stolen token cannot be
+    /// kept alive forever; the device then signs in again (password and authenticator code).
+    /// </summary>
+    public static readonly TimeSpan SessionMaxAge = TimeSpan.FromDays(365);
     public static readonly TimeSpan InviteLifetime = TimeSpan.FromDays(7);
     private static readonly TimeSpan TouchInterval = TimeSpan.FromMinutes(1);
     private static readonly byte[] DummyVerifierSalt = new byte[16];
@@ -276,10 +284,10 @@ public sealed class Store(Db db, TimeProvider clock)
         var now = clock.GetUtcNow();
         using var connection = db.Open();
         AuthSession session;
-        DateTimeOffset lastSeen;
+        DateTimeOffset lastSeen, hardExpiry;
         using (var command = connection.Command(
             """
-            SELECT s.id, s.user_id, u.username, s.last_seen_at FROM sessions s JOIN users u ON u.id = s.user_id
+            SELECT s.id, s.user_id, u.username, s.last_seen_at, s.created_at FROM sessions s JOIN users u ON u.id = s.user_id
             WHERE s.token_hash = $hash AND s.revoked_at IS NULL AND s.expires_at > $now AND u.disabled = 0
             """,
             ("$hash", HashToken(token)), ("$now", Db.Format(now))))
@@ -289,13 +297,17 @@ public sealed class Store(Db db, TimeProvider clock)
                 return null;
             session = new AuthSession(reader.GetString(0), reader.GetString(1), reader.GetString(2));
             lastSeen = Db.Parse(reader.GetString(3));
+            hardExpiry = Db.Parse(reader.GetString(4)) + SessionMaxAge;
         }
+        if (now >= hardExpiry)
+            return null;
 
         if (now - lastSeen >= TouchInterval)
         {
             connection.Execute(
                 "UPDATE sessions SET last_seen_at = $now, last_ip = $ip, expires_at = $expires WHERE id = $id",
-                ("$id", session.SessionId), ("$now", Db.Format(now)), ("$ip", ip), ("$expires", Db.Format(now + SessionLifetime)));
+                ("$id", session.SessionId), ("$now", Db.Format(now)), ("$ip", ip),
+                ("$expires", Db.Format(now + SessionLifetime < hardExpiry ? now + SessionLifetime : hardExpiry)));
         }
         return session;
     }
@@ -373,9 +385,12 @@ public sealed class Store(Db db, TimeProvider clock)
     }
 
     /// <summary>
-    /// Applies the changes in order, last write wins; each one takes the next user revision. All or nothing: returns
-    /// null (and changes nothing) when the vault would grow beyond <paramref name="maxItems"/> items (tombstones
-    /// included) or <paramref name="maxBytes"/> of data.
+    /// Applies the changes in order; each one takes the next user revision. A change with a
+    /// <see cref="VaultChange.BaseRevision"/> is applied only if its item still has that revision (0: does not exist);
+    /// otherwise it is left out and reported in <see cref="VaultPushResponse.Conflicts"/> with the item as it is now.
+    /// Without a base revision the change simply wins. All or nothing for the applied ones: returns null (and changes
+    /// nothing) when the vault would grow beyond <paramref name="maxItems"/> items (tombstones included) or
+    /// <paramref name="maxBytes"/> of data.
     /// </summary>
     public VaultPushResponse? Push(string userId, IReadOnlyList<VaultChange> changes, long maxItems, long maxBytes)
     {
@@ -385,8 +400,14 @@ public sealed class Store(Db db, TimeProvider clock)
         var before = Usage(connection, userId);
         long revision = connection.Scalar<long>("SELECT revision FROM users WHERE id = $user", ("$user", userId));
         var applied = new List<AppliedChange>(changes.Count);
+        List<VaultItem>? conflicts = null;
         foreach (var change in changes)
         {
+            if (change.BaseRevision is { } expected && CurrentItem(connection, userId, change.Id) is var current && current.Revision != expected)
+            {
+                (conflicts ??= []).Add(current);
+                continue;
+            }
             revision++;
             connection.Execute(
                 """
@@ -404,7 +425,37 @@ public sealed class Store(Db db, TimeProvider clock)
             return null;
         connection.Execute("UPDATE users SET revision = $revision WHERE id = $user", ("$user", userId), ("$revision", revision));
         transaction.Commit();
-        return new VaultPushResponse(revision, applied);
+        return new VaultPushResponse(revision, applied, conflicts);
+    }
+
+    /// <summary>The item as stored (a tombstone keeps its revision), or revision 0 without data when there is none.</summary>
+    private static VaultItem CurrentItem(SqliteConnection connection, string userId, string id)
+    {
+        using var command = connection.Command(
+            "SELECT revision, deleted, data, updated_at FROM items WHERE user_id = $user AND id = $id", ("$user", userId), ("$id", id));
+        using var reader = command.ExecuteReader();
+        if (!reader.Read())
+            return new VaultItem(id, 0, true, null, DateTimeOffset.UnixEpoch);
+        return new VaultItem(id, reader.GetInt64(0), reader.GetBoolean(1),
+            reader.IsDBNull(2) ? null : reader.GetFieldValue<byte[]>(2), Db.Parse(reader.GetString(3)));
+    }
+
+    /// <summary>Every item's id, revision and deleted flag, by revision (see <see cref="VaultManifestResponse"/>).</summary>
+    public VaultManifestResponse Manifest(string userId)
+    {
+        using var connection = db.Open();
+        using var transaction = connection.BeginTransaction(deferred: true);
+        long revision = connection.Scalar<long>("SELECT revision FROM users WHERE id = $user", ("$user", userId));
+        var items = new List<ManifestEntry>();
+        using (var command = connection.Command(
+            "SELECT id, revision, deleted FROM items WHERE user_id = $user ORDER BY revision", ("$user", userId)))
+        using (var reader = command.ExecuteReader())
+        {
+            while (reader.Read())
+                items.Add(new ManifestEntry(reader.GetString(0), reader.GetInt64(1), reader.GetBoolean(2)));
+        }
+        transaction.Commit();
+        return new VaultManifestResponse(revision, items);
     }
 
     private static (long Items, long Bytes) Usage(SqliteConnection connection, string userId)

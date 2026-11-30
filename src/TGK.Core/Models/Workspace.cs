@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace TGK.Core.Models;
@@ -38,6 +39,10 @@ public sealed class Workspace
 
     public string? SavedOn { get; set; }
 
+    /// <summary>Members this version does not know (e.g. from a newer client), kept so that saving does not drop them.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Unknown { get; set; }
+
     /// <summary>Nothing to store: the preference is off and no tabs are kept (a vault without a workspace item).</summary>
     [JsonIgnore]
     public bool IsEmpty => !RestoreTabs && Tabs.Count == 0;
@@ -50,6 +55,7 @@ public sealed class Workspace
         Splits = Splits.Select(s => s.Clone()).ToList(),
         SavedAt = SavedAt,
         SavedOn = SavedOn,
+        Unknown = Unknown is null ? null : new(Unknown),
     };
 
     /// <summary>A problem that makes this workspace unfit to store (a message for the log), or null.</summary>
@@ -130,7 +136,16 @@ public sealed class WorkspaceTab
     [JsonIgnore]
     public bool IsFiles => Kind == FilesKind;
 
-    public WorkspaceTab Clone() => (WorkspaceTab)MemberwiseClone();
+    /// <summary>Members this version does not know (e.g. from a newer client), kept so that saving does not drop them.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Unknown { get; set; }
+
+    public WorkspaceTab Clone()
+    {
+        var copy = (WorkspaceTab)MemberwiseClone();
+        copy.Unknown = Unknown is null ? null : new(Unknown);
+        return copy;
+    }
 }
 
 /// <summary>A saved split view: its layout (whose leaves are tab indices) and the maximized pane, if any.</summary>
@@ -141,7 +156,11 @@ public sealed class WorkspaceSplit
     /// <summary>Tab index of the maximized pane, or null.</summary>
     public int? Zoomed { get; set; }
 
-    public WorkspaceSplit Clone() => new() { Root = Root.Clone(), Zoomed = Zoomed };
+    /// <summary>Members this version does not know (e.g. from a newer client), kept so that saving does not drop them.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Unknown { get; set; }
+
+    public WorkspaceSplit Clone() => new() { Root = Root.Clone(), Zoomed = Zoomed, Unknown = Unknown is null ? null : new(Unknown) };
 }
 
 /// <summary>
@@ -158,12 +177,17 @@ public sealed class WorkspacePane
 
     public List<float>? Weights { get; set; }
 
+    /// <summary>Members this version does not know (e.g. from a newer client), kept so that saving does not drop them.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Unknown { get; set; }
+
     public WorkspacePane Clone() => new()
     {
         Tab = Tab,
         Stacked = Stacked,
         Children = Children?.Select(c => c.Clone()).ToList(),
         Weights = Weights is null ? null : [.. Weights],
+        Unknown = Unknown is null ? null : new(Unknown),
     };
 
     // Adds the tab indices of the panes below this node; false for a malformed node (both or neither of a pane and

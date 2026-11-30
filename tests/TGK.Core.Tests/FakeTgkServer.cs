@@ -37,6 +37,12 @@ internal sealed class FakeTgkServer : HttpMessageHandler
     /// <summary>"METHOD /path" of every request that reached the fake.</summary>
     public List<string> Requests { get; } = [];
 
+    /// <summary>The protocol <c>/api/info</c> reports (lower it to play an outdated server).</summary>
+    public int Protocol { get; set; } = ProtocolConstants.Version;
+
+    /// <summary>Every push request body, in order.</summary>
+    public List<VaultPushRequest> PushRequests { get; } = [];
+
     public sealed class User(string name)
     {
         public string Id { get; } = Guid.NewGuid().ToString("N");
@@ -120,7 +126,7 @@ internal sealed class FakeTgkServer : HttpMessageHandler
         switch (route)
         {
             case "GET /api/info":
-                return Json(HttpStatusCode.OK, new InfoResponse(ProtocolConstants.ServerName, "test", 1, true));
+                return Json(HttpStatusCode.OK, new InfoResponse(ProtocolConstants.ServerName, "test", Protocol, true, ProtocolConstants.MinClientVersion));
             case "POST /api/prelogin":
             {
                 var body = await Read<PreloginRequest>(request, ct);
@@ -223,13 +229,31 @@ internal sealed class FakeTgkServer : HttpMessageHandler
                 lock (_gate)
                     return Json(HttpStatusCode.OK, new VaultPullResponse(me.Revision, me.Items.Values.Where(i => i.Revision > since).OrderBy(i => i.Revision).ToList()));
             }
+            case "GET /api/vault/manifest":
+            {
+                lock (_gate)
+                {
+                    return Json(HttpStatusCode.OK, new VaultManifestResponse(me.Revision,
+                        me.Items.Values.OrderBy(i => i.Revision).Select(i => new ManifestEntry(i.Id, i.Revision, i.Deleted)).ToList()));
+                }
+            }
             case "POST /api/vault":
             {
                 var body = await Read<VaultPushRequest>(request, ct);
                 lock (_gate)
                 {
-                    var applied = body.Changes.Select(c => new AppliedChange(c.Id, Apply(me, c.Id, c.Data))).ToList();
-                    return Json(HttpStatusCode.OK, new VaultPushResponse(me.Revision, applied));
+                    PushRequests.Add(body);
+                    var applied = new List<AppliedChange>();
+                    var conflicts = new List<VaultItem>();
+                    foreach (VaultChange change in body.Changes)
+                    {
+                        VaultItem current = me.Items.TryGetValue(change.Id, out VaultItem? item) ? item : new VaultItem(change.Id, 0, true, null, DateTimeOffset.UnixEpoch);
+                        if (change.BaseRevision is { } expected && expected != current.Revision)
+                            conflicts.Add(current);
+                        else
+                            applied.Add(new AppliedChange(change.Id, Apply(me, change.Id, change.Data)));
+                    }
+                    return Json(HttpStatusCode.OK, new VaultPushResponse(me.Revision, applied, conflicts.Count == 0 ? null : conflicts));
                 }
             }
         }

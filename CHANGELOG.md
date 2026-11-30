@@ -18,11 +18,12 @@ shows the current Unreleased section.
   a tab's screen and history, and `send_to_terminal` types text and keys into it, for shells and programs a separate
   command cannot reach (after `su`, in a container, a device console). Typing needs approval in Ask mode and is refused
   in Read only. See docs/AGENTS.md, "Open sessions".
-- **Sync server packages with automatic updates**: releases now carry the sync server for Linux
-  (`tgk-server-linux-x64`, `tgk-server-linux-arm64`) and `tgk-server-manage.sh`, which installs it on any systemd
-  Linux (a Proxmox LXC too) and then looks after it: every night it installs a new stable release of the same MAJOR
-  version (checked against SHA-256 sums; the database is snapshotted first, and a version that does not start is
-  rolled back and skipped) and backs up the database. A new install has self-registration off. See docs/SERVER.md.
+- **Sync server packages with automatic updates**: the sync server now has releases of its own (`server-vX.Y.Z`,
+  apart from the client's; changes in docs/SERVER-CHANGELOG.md), with ready-to-run Linux builds and
+  `tgk-server-manage.sh`, which installs the server on any systemd Linux (a Proxmox LXC too) and then looks after it:
+  every night it installs a newer server release of the same MAJOR version (checked against SHA-256 sums; the
+  database is snapshotted first, and a version that does not start is rolled back and skipped) and backs up the
+  database. A new install has self-registration off. See docs/SERVER.md.
 - **tgk-server `--known-proxy <ip|cidr>`**: trusts `X-Forwarded-For`/`-Proto` from a reverse proxy on another machine
   (e.g. HAProxy ending TLS for a subdomain). Before, only a proxy on the same machine was trusted, so behind another
   one every client had the proxy's address and they all shared one sign-in rate limit.
@@ -31,6 +32,12 @@ shows the current Unreleased section.
 
 ### Changed
 
+- **Sync keeps edits made on two devices**: when another device changed the same entry before this one's change
+  reached the server, the two are merged instead of the last one silently winning: fields changed on one device only
+  are kept from that device, a field changed on both keeps this device's value (TGK says so), and an edit wins over a
+  delete. TGK also notices a server restored from an older backup and uploads again what it lost. This needs a sync
+  server with protocol 2 (tgk-server 1.0.0); TGK refuses older servers before using your password, and such servers
+  in turn ask TGK 0.4 and older to update.
 - **Agent access Full now means full**: no more approvals for sudo or for the built-in protected paths (keys,
   `.env`, `/etc/shadow`, credentials), including commands that only might reach them (globs, variables, recursive
   searches). Only the protected paths you add to a host or group still ask. Read only and Ask are unchanged.
@@ -38,6 +45,10 @@ shows the current Unreleased section.
 
 ### Fixed
 
+- **Vault sync keeps what newer clients wrote**: saving an identity, known host, saved tabs or the vault settings no
+  longer drops fields added by a newer TGK; tunnel types, sign-in methods and agent modes from a newer TGK are kept (and
+  never used as something else) instead of making the host or identity unreadable; and an item this version cannot
+  read is hidden instead of showing a stale copy that could be saved over the newer one.
 - **Agents on Windows: an agent going away ends its calls.** When its `tgk-mcp` ended abruptly (the client closed),
   TGK saw a reset instead of end-of-file and let the agent's calls run on, with their approval dialogs still open.
 - **`TGK_CONFIG_DIR`** sets TGK's config directory on every platform (it also holds the agent socket then). On

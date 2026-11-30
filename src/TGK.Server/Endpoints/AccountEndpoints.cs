@@ -18,12 +18,13 @@ public static class AccountEndpoints
     private const int MaxWrappedKeyBytes = 1024;
     private const int MaxLabelLength = 64;
 
-    private static readonly string Version = typeof(AccountEndpoints).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+    // The full release version (as the server-vX.Y.Z tag and "tgk-server --version"): tgk-server-manage compares it.
+    private static readonly string Version = Cli.VersionText;
 
     public static void Map(RouteGroupBuilder api, RouteGroupBuilder authenticated)
     {
         api.MapGet("/info", (Store store) =>
-            new InfoResponse(ProtocolConstants.ServerName, Version, ProtocolConstants.Version, store.RegistrationOpen));
+            new InfoResponse(ProtocolConstants.ServerName, Version, ProtocolConstants.Version, store.RegistrationOpen, ProtocolConstants.MinClientVersion));
         api.MapPost("/prelogin", Prelogin).RequireRateLimiting(ServerApp.AuthRateLimitPolicy);
         api.MapPost("/register", Register).RequireRateLimiting(ServerApp.AuthRateLimitPolicy);
         api.MapPost("/login", Login).RequireRateLimiting(ServerApp.AuthRateLimitPolicy);
@@ -51,20 +52,22 @@ public static class AccountEndpoints
     {
         if (UsernameRules.Validate(request.Username) is { } reason)
             return Api.Invalid(reason);
-        // An invited username can only be claimed with its code; everyone else needs open registration.
+        // An invited username can only be claimed with its code; everyone else needs open registration. Without a
+        // code, closed registration is checked first: every name then gets the same answer, so pending invites (and
+        // accounts) cannot be enumerated.
         var invite = store.FindInvite(request.Username);
         if (!string.IsNullOrWhiteSpace(request.InviteCode))
         {
             if (invite is null || !Store.CheckInviteCode(invite, request.InviteCode))
                 return Api.Error(StatusCodes.Status403Forbidden, ErrorCodes.InviteInvalid, "The invite code is not valid for this username or has expired.");
         }
-        else if (invite is not null)
-        {
-            return Api.Error(StatusCodes.Status409Conflict, ErrorCodes.UsernameTaken, "That username is taken.");
-        }
         else if (!store.RegistrationOpen)
         {
             return Api.Error(StatusCodes.Status403Forbidden, ErrorCodes.RegistrationClosed, "Registration is closed on this server.");
+        }
+        else if (invite is not null)
+        {
+            return Api.Error(StatusCodes.Status409Conflict, ErrorCodes.UsernameTaken, "That username is taken.");
         }
         if (ValidateKeyMaterial(request.AuthKey, request.Salt, request.Kdf, request.WrappedVaultKey) is { } invalid)
             return invalid;
@@ -86,24 +89,44 @@ public static class AccountEndpoints
     {
         var log = Log(logs);
         string? ip = Api.ClientIp(http);
+        string bucket = Api.ClientBucket(http); // lockouts are per username and client network: see LoginThrottle
         if (request.AuthKey.Length != VaultCrypto.KeySize)
             return Api.Invalid("authKey must be 32 bytes.");
         if (UsernameRules.Validate(request.Username) is not null)
             return InvalidCredentials(); // no such account can exist
-        if (throttle.IsLocked(request.Username))
+        if (throttle.IsLocked(request.Username, bucket))
         {
             log.LogWarning("Login for {Username} from {Ip} refused: locked out", request.Username, ip);
             return Api.Error(StatusCodes.Status429TooManyRequests, ErrorCodes.RateLimited, "Too many failed sign-ins. Try again in a few minutes.");
         }
 
         var user = store.FindUser(request.Username);
-        if (!Store.CheckAuthKey(user, request.AuthKey) || user is null)
-            return Failed("bad credentials", InvalidCredentials());
-        if (user.Disabled)
-            return Api.Error(StatusCodes.Status403Forbidden, ErrorCodes.AccountDisabled, "This account is disabled.");
+        bool enrolling = user is { TotpSecret: null }; // the admin reset its authenticator: the password alone counts
+        if (enrolling && throttle.IsLocked(request.Username, LoginThrottle.AnyNetwork))
+        {
+            log.LogWarning("Login for {Username} from {Ip} refused: locked out (waiting for a new authenticator)", request.Username, ip);
+            return Api.Error(StatusCodes.Status429TooManyRequests, ErrorCodes.RateLimited, "Too many failed sign-ins. Try again in a few minutes.");
+        }
 
+        // Without a code, ask for one before looking at the password (also for unknown users), so the answer never says
+        // whether the password was right.
+        if (!enrolling && string.IsNullOrWhiteSpace(request.TotpCode))
+            return Api.Error(StatusCodes.Status401Unauthorized, ErrorCodes.TotpRequired, "Enter the code from your authenticator app.");
+
+        bool passwordOk = Store.CheckAuthKey(user, request.AuthKey) && user is not null;
+        if (enrolling && !passwordOk)
+            return Failed("bad credentials (waiting for a new authenticator)", InvalidCredentials());
         var now = clock.GetUtcNow();
-        if (user.TotpSecret is null)
+        if (!enrolling)
+        {
+            // A wrong password and a wrong or reused code get the same answer; the code is checked (and its step used up)
+            // only with the right password.
+            if (!passwordOk || !Totp.Verify(user!.TotpSecret!, request.TotpCode, now, user.TotpLastStep, out long step) || !store.AdvanceTotpStep(user.Id, step))
+                return Failed(passwordOk ? "bad or reused TOTP code" : "bad credentials", InvalidCredentials());
+        }
+        if (user!.Disabled)
+            return Api.Error(StatusCodes.Status403Forbidden, ErrorCodes.AccountDisabled, "This account is disabled.");
+        if (enrolling)
         {
             if (request.NewTotpSecret is null)
                 return Api.Error(StatusCodes.Status403Forbidden, ErrorCodes.TotpSetupRequired, "Set up an authenticator app to continue.");
@@ -112,17 +135,10 @@ public static class AccountEndpoints
             if (!Totp.Verify(request.NewTotpSecret, request.TotpCode, now, 0, out long step) || !store.EnrollTotp(user.Id, request.NewTotpSecret, step))
                 return Failed("bad TOTP code (enrollment)", TotpInvalid());
             log.LogInformation("User {Username} enrolled a new authenticator", user.Username);
-        }
-        else if (string.IsNullOrWhiteSpace(request.TotpCode))
-        {
-            return Api.Error(StatusCodes.Status401Unauthorized, ErrorCodes.TotpRequired, "Enter the code from your authenticator app.");
-        }
-        else if (!Totp.Verify(user.TotpSecret, request.TotpCode, now, user.TotpLastStep, out long step) || !store.AdvanceTotpStep(user.Id, step))
-        {
-            return Failed("bad or reused TOTP code", TotpInvalid());
+            throttle.Reset(request.Username, LoginThrottle.AnyNetwork);
         }
 
-        throttle.Reset(request.Username);
+        throttle.Reset(request.Username, bucket);
         string device = Label(request.DeviceName);
         var (token, sessionId) = store.CreateSession(user.Id, device, Label(request.Platform), ip);
         log.LogInformation("User {Username} signed in from {Ip} ({Device})", user.Username, ip, device);
@@ -130,37 +146,40 @@ public static class AccountEndpoints
 
         IResult Failed(string reason, IResult result)
         {
-            throttle.RecordFailure(request.Username);
+            throttle.RecordFailure(request.Username, bucket);
+            if (enrolling)
+                throttle.RecordFailure(request.Username, LoginThrottle.AnyNetwork);
             log.LogWarning("Login for {Username} from {Ip} failed: {Reason}", request.Username, ip, reason);
             return result;
         }
     }
 
     private static IResult ChangePassword(
-        ChangePasswordRequest request, AuthSession auth, Store store, LoginThrottle throttle, TimeProvider clock, ILoggerFactory logs)
+        ChangePasswordRequest request, AuthSession auth, HttpContext http, Store store, LoginThrottle throttle, TimeProvider clock, ILoggerFactory logs)
     {
+        string bucket = Api.ClientBucket(http);
         if (request.CurrentAuthKey.Length != VaultCrypto.KeySize)
             return Api.Invalid("currentAuthKey must be 32 bytes.");
         if (ValidateKeyMaterial(request.NewAuthKey, request.NewSalt, request.NewKdf, request.NewWrappedVaultKey) is { } invalid)
             return invalid;
-        if (throttle.IsLocked(auth.Username))
+        if (throttle.IsLocked(auth.Username, bucket))
             return Api.Error(StatusCodes.Status429TooManyRequests, ErrorCodes.RateLimited, "Too many failed attempts. Try again in a few minutes.");
 
         var user = store.GetUser(auth.UserId)!;
         if (!Store.CheckAuthKey(user, request.CurrentAuthKey))
         {
-            throttle.RecordFailure(auth.Username);
+            throttle.RecordFailure(auth.Username, bucket);
             return InvalidCredentials();
         }
         if (user.TotpSecret is null)
             return Api.Error(StatusCodes.Status403Forbidden, ErrorCodes.TotpSetupRequired, "Set up an authenticator app first.");
         if (!Totp.Verify(user.TotpSecret, request.TotpCode, clock.GetUtcNow(), user.TotpLastStep, out long step) || !store.AdvanceTotpStep(user.Id, step))
         {
-            throttle.RecordFailure(auth.Username);
+            throttle.RecordFailure(auth.Username, bucket);
             return TotpInvalid();
         }
 
-        throttle.Reset(auth.Username);
+        throttle.Reset(auth.Username, bucket);
         store.ChangePassword(user.Id, request.NewAuthKey, request.NewSalt, request.NewKdf, request.NewWrappedVaultKey);
         int revoked = request.RevokeOtherSessions ? store.RevokeSessions(user.Id, auth.SessionId) : 0;
         Log(logs).LogInformation("User {Username} changed their password ({Revoked} other sessions revoked)", user.Username, revoked);

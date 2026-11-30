@@ -38,6 +38,7 @@ public sealed class TgkApplication : Application
         }
         // Subscribed first: the background sync of a restored session may already find it revoked.
         services.Vault.SessionEnded += reason => UiThread.Post(() => OnSessionEnded(reason));
+        services.Vault.Notice += message => UiThread.Post(() => (ActiveView as TgkView)?.ShowToast(message, TGK.Client.Controls.ToastKind.Info));
         if (!services.Dev.SkipRestore)
             RestoreSession();
         _login = new LoginView(services);

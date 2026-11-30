@@ -318,7 +318,8 @@ public sealed class OptionsEditor
         target.FontFamily = result.FontFamily;
         target.ColorScheme = result.ColorScheme;
         target.LegacyAlgorithms = result.LegacyAlgorithms;
-        target.AgentAccess = result.AgentAccess;
+        if (result.AgentAccess != target.AgentAccess)
+            target.AgentAccess = result.AgentAccess; // unchanged: a mode of a newer version (shown as Off) stays
         target.AgentCommands = result.AgentCommands;
         target.AgentProtectedPaths = result.AgentProtectedPaths;
         return null;

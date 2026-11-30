@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using TGK.Core.Models;
 using TGK.Protocol;
 
@@ -30,6 +32,9 @@ internal sealed class VaultItems(byte[] vaultKey)
     // Known-host ids are an HMAC under a key only the client has: an unkeyed hash of "host:port" would let the
     // server recover every SSH destination by hashing guesses.
     private readonly byte[] _knownHostIdKey = HKDF.DeriveKey(HashAlgorithmName.SHA256, vaultKey, 32, info: KnownHostIdInfo);
+
+    // Ids whose stored version could not be read (see ApplyOrHide). Concurrent: callers apply and diff under their own locks.
+    private readonly ConcurrentDictionary<string, bool> _unreadable = new();
 
     /// <summary>Id of the settings item: fixed per vault, and like the known-host ids it tells the server nothing.</summary>
     public string SettingsId { get; } = new Guid(HKDF.DeriveKey(HashAlgorithmName.SHA256, vaultKey, 16, info: SettingsIdInfo)).ToString("D");
@@ -63,7 +68,8 @@ internal sealed class VaultItems(byte[] vaultKey)
         HostEntry h => VaultCrypto.EncryptItem(vaultKey, id, ItemKinds.Host, h.LastConnected is null ? h : WithoutLastConnected(h), TgkJson.Options),
         Identity i => VaultCrypto.EncryptItem(vaultKey, id, ItemKinds.Identity, i, TgkJson.Options),
         KnownHost k => VaultCrypto.EncryptItem(vaultKey, id, ItemKinds.KnownHost, k, TgkJson.Options),
-        HostOptions defaults => VaultCrypto.EncryptItem(vaultKey, id, ItemKinds.Settings, new SettingsItem { Defaults = defaults }, TgkJson.Options),
+        HostOptions defaults => VaultCrypto.EncryptItem(vaultKey, id, ItemKinds.Settings,
+            new SettingsItem { Defaults = defaults, Unknown = defaults.SettingsItemUnknown }, TgkJson.Options),
         Workspace workspace => VaultCrypto.EncryptItem(vaultKey, id, ItemKinds.Workspace, workspace, TgkJson.Options),
         _ => throw new ArgumentException($"Not a vault entity: {entity.GetType().Name}", nameof(entity)),
     };
@@ -112,8 +118,11 @@ internal sealed class VaultItems(byte[] vaultKey)
             case ItemKinds.Settings:
                 if (id != SettingsId)
                     throw new JsonException("Settings item does not match its id.");
-                vault.Defaults = Read<SettingsItem>(payload).Defaults ?? new HostOptions();
-                return vault.Defaults;
+                SettingsItem settings = Read<SettingsItem>(payload);
+                HostOptions defaults = settings.Defaults ?? new HostOptions();
+                defaults.SettingsItemUnknown = settings.Unknown;
+                vault.Defaults = defaults;
+                return defaults;
             case ItemKinds.Workspace:
                 if (id != WorkspaceId)
                     throw new JsonException("Workspace item does not match its id.");
@@ -126,6 +135,38 @@ internal sealed class VaultItems(byte[] vaultKey)
                 throw new JsonException($"Unknown item kind '{payload.Kind}'.");
         }
     }
+
+    /// <summary>
+    /// <see cref="Apply"/> for the stored version of an item (a pulled or cached one), which also handles an item this
+    /// version cannot read: a newer client's kind or content, or a damaged one. Its entity is removed from
+    /// <paramref name="vault"/> (the settings and the workspace go back to empty) and <see cref="Diff"/> refuses to
+    /// save that id until a readable version or a delete of it is applied; the exception is rethrown for the caller
+    /// to log. The sealed item itself stays where the caller keeps it, unchanged.
+    /// </summary>
+    /// <remarks>
+    /// Why hide rather than keep the copy shown so far: that copy is stale (the item changed since), so showing it
+    /// would be wrong, and editing it would push it over the newer version that this client cannot read, losing that
+    /// version for every device. Refusing the edits also covers what the user can still reach: a known host (trusting
+    /// a host key again), the vault settings and the saved tabs, whose ids are fixed.
+    /// </remarks>
+    public object? ApplyOrHide(VaultData vault, string id, byte[]? data)
+    {
+        try
+        {
+            object? entity = Apply(vault, id, data);
+            _unreadable.TryRemove(id, out _);
+            return entity;
+        }
+        catch (Exception ex) when (ex is CryptographicException or JsonException)
+        {
+            Remove(vault, id);
+            _unreadable[id] = true;
+            throw;
+        }
+    }
+
+    /// <summary>Whether the stored version of <paramref name="id"/> could not be read (see <see cref="ApplyOrHide"/>).</summary>
+    public bool IsUnreadable(string id) => _unreadable.ContainsKey(id);
 
     /// <summary>
     /// For the workspace item: whether the server's version (<paramref name="remote"/>) was saved after the one queued
@@ -157,6 +198,10 @@ internal sealed class VaultItems(byte[] vaultKey)
     }
 
     /// <summary>The items that differ between two snapshots, compared by reference (edits replace entities).</summary>
+    /// <exception cref="InvalidOperationException">
+    /// A change to an item whose stored version could not be read (see <see cref="ApplyOrHide"/>): saving it would
+    /// overwrite that version. The message is for the user.
+    /// </exception>
     public List<ItemChange> Diff(VaultData before, VaultData after)
     {
         var changes = new List<ItemChange>();
@@ -168,6 +213,14 @@ internal sealed class VaultItems(byte[] vaultKey)
             changes.Add(new ItemChange(SettingsId, after.Defaults));
         if (!ReferenceEquals(before.Workspace, after.Workspace))
             changes.Add(new ItemChange(WorkspaceId, after.Workspace));
+        if (!_unreadable.IsEmpty && changes.FindIndex(c => _unreadable.ContainsKey(c.Id)) is var refused and >= 0)
+        {
+            string id = changes[refused].Id;
+            (string what, string them) = id == SettingsId ? ("The vault settings were", "them")
+                : id == WorkspaceId ? ("The saved tabs were", "them") : ("This entry was", "it");
+            throw new InvalidOperationException($"{what} changed by a newer version of TGK (or damaged), and this version cannot read {them}, "
+                + $"so it does not save over {them}. Update TGK to change {them}.");
+        }
         return changes;
     }
 
@@ -221,6 +274,10 @@ internal sealed class VaultItems(byte[] vaultKey)
     private sealed class SettingsItem
     {
         public HostOptions? Defaults { get; set; }
+
+        /// <summary>Settings of a newer version, kept (on <see cref="HostOptions.SettingsItemUnknown"/>) so that saving does not drop them.</summary>
+        [JsonExtensionData]
+        public Dictionary<string, JsonElement>? Unknown { get; set; }
     }
 
     private static Guid ParseId(string id) =>

@@ -67,6 +67,27 @@ public sealed class SessionTests(ServerFixture server) : IClassFixture<ServerFix
         Assert.Equal(HttpStatusCode.Unauthorized, (await server.Client(idle.Token).GetAsync("/api/sessions")).StatusCode);
     }
 
+    [Fact]
+    public async Task Sessions_EndAfterTheMaximumAge_EvenWhenUsed()
+    {
+        var user = await server.RegisterAsync();
+        var client = server.Client(user.Token);
+        var age = TimeSpan.Zero;
+        while (age + TimeSpan.FromDays(20) < Store.SessionMaxAge)
+        {
+            server.Clock.Advance(TimeSpan.FromDays(20));
+            age += TimeSpan.FromDays(20);
+            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/sessions")).StatusCode);
+        }
+        server.Clock.Advance(Store.SessionMaxAge - age - TimeSpan.FromMinutes(5));
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/sessions")).StatusCode);
+        server.Clock.Advance(TimeSpan.FromMinutes(5));
+        await (await client.GetAsync("/api/sessions")).AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.Unauthorized);
+
+        var fresh = await server.SignInAsync(user); // signing in again starts a new session
+        Assert.Equal(HttpStatusCode.OK, (await server.Client(fresh.Token).GetAsync("/api/sessions")).StatusCode);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("Bearer not-a-real-token")]

@@ -8,8 +8,12 @@ namespace TGK.Core.Services;
 /// <summary>An item as last confirmed by the server (still sealed with the vault key).</summary>
 internal sealed record CachedItem(string Id, long Revision, byte[] Data);
 
-/// <summary>A local change not yet accepted by the server; null <see cref="Data"/> = delete.</summary>
-internal sealed record PendingChange(string Id, byte[]? Data);
+/// <summary>
+/// A local change not yet accepted by the server; null <see cref="Data"/> = delete. <see cref="BaseRevision"/> and
+/// <see cref="BaseData"/> are the server's item it was made on (revision 0: none), for conflict detection and merging;
+/// a null base revision (a cache from before base revisions) pushes it unconditionally.
+/// </summary>
+internal sealed record PendingChange(string Id, byte[]? Data, long? BaseRevision = null, byte[]? BaseData = null);
 
 internal sealed class VaultCacheState
 {

@@ -22,6 +22,7 @@ internal sealed class VaultApiClient : IDisposable
         _http = handler is null ? new HttpClient() : new HttpClient(handler, disposeHandler: false);
         _http.Timeout = timeout;
         _http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("TGK", ClientVersion));
+        _http.DefaultRequestHeaders.Add(ProtocolConstants.Header, ProtocolConstants.Version.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
     public static string ClientVersion { get; } = typeof(VaultApiClient).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
@@ -108,8 +109,10 @@ internal sealed class VaultApiClient : IDisposable
             ErrorCodes.NotFound => VaultError.NotFound,
             ErrorCodes.PayloadTooLarge => VaultError.PayloadTooLarge,
             ErrorCodes.InviteInvalid => VaultError.InviteInvalid,
+            ErrorCodes.ClientOutdated => VaultError.ClientOutdated,
             _ => status switch
             {
+                HttpStatusCode.UpgradeRequired => VaultError.ClientOutdated,
                 HttpStatusCode.Unauthorized => VaultError.Unauthorized,
                 HttpStatusCode.RequestEntityTooLarge => VaultError.PayloadTooLarge,
                 HttpStatusCode.TooManyRequests => VaultError.RateLimited,
@@ -119,7 +122,7 @@ internal sealed class VaultApiClient : IDisposable
         };
         string message = code switch
         {
-            VaultError.InvalidCredentials => "Invalid username or password.",
+            VaultError.InvalidCredentials => "Wrong username, password or authenticator code.",
             VaultError.TotpRequired => "Enter the code from your authenticator app.",
             VaultError.TotpInvalid => "That authenticator code is wrong or was already used. Wait for the next code and try again.",
             VaultError.TotpSetupRequired => "Your authenticator was reset by the administrator. Set up a new one to sign in.",
@@ -130,6 +133,7 @@ internal sealed class VaultApiClient : IDisposable
             VaultError.Unauthorized => "Your session has ended. Sign in again.",
             VaultError.PayloadTooLarge when string.IsNullOrWhiteSpace(error?.Message) => "The change is too large for the server.",
             VaultError.InviteInvalid => "The invite code is wrong for this username or has expired.",
+            VaultError.ClientOutdated => "This server needs a newer version of TGK: update the app on this device to sync.",
             VaultError.IncompatibleServer => $"The server sent an unexpected response (HTTP {(int)status}). Is this a TGK server?",
             _ => !string.IsNullOrWhiteSpace(error?.Message) ? error.Message : $"The server returned an error (HTTP {(int)status}).",
         };
