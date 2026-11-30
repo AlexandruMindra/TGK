@@ -37,7 +37,15 @@ public sealed class Store(Db db, TimeProvider clock)
     /// <summary>PBKDF2 cost of the stored verifier; not persisted per user, so only the test assembly lowers it.</summary>
     public static int VerifierIterations { get; internal set; } = 100_000;
     public const long DefaultPullPageBytes = 4 * 1024 * 1024;
+
+    /// <summary>Sliding expiry: a session not used for this long ends.</summary>
     public static readonly TimeSpan SessionLifetime = TimeSpan.FromDays(30);
+
+    /// <summary>
+    /// Absolute expiry: a session ends this long after sign-in however often it is used, so a stolen token cannot be
+    /// kept alive forever; the device then signs in again (password and authenticator code).
+    /// </summary>
+    public static readonly TimeSpan SessionMaxAge = TimeSpan.FromDays(365);
     public static readonly TimeSpan InviteLifetime = TimeSpan.FromDays(7);
     private static readonly TimeSpan TouchInterval = TimeSpan.FromMinutes(1);
     private static readonly byte[] DummyVerifierSalt = new byte[16];
@@ -276,10 +284,10 @@ public sealed class Store(Db db, TimeProvider clock)
         var now = clock.GetUtcNow();
         using var connection = db.Open();
         AuthSession session;
-        DateTimeOffset lastSeen;
+        DateTimeOffset lastSeen, hardExpiry;
         using (var command = connection.Command(
             """
-            SELECT s.id, s.user_id, u.username, s.last_seen_at FROM sessions s JOIN users u ON u.id = s.user_id
+            SELECT s.id, s.user_id, u.username, s.last_seen_at, s.created_at FROM sessions s JOIN users u ON u.id = s.user_id
             WHERE s.token_hash = $hash AND s.revoked_at IS NULL AND s.expires_at > $now AND u.disabled = 0
             """,
             ("$hash", HashToken(token)), ("$now", Db.Format(now))))
@@ -289,13 +297,17 @@ public sealed class Store(Db db, TimeProvider clock)
                 return null;
             session = new AuthSession(reader.GetString(0), reader.GetString(1), reader.GetString(2));
             lastSeen = Db.Parse(reader.GetString(3));
+            hardExpiry = Db.Parse(reader.GetString(4)) + SessionMaxAge;
         }
+        if (now >= hardExpiry)
+            return null;
 
         if (now - lastSeen >= TouchInterval)
         {
             connection.Execute(
                 "UPDATE sessions SET last_seen_at = $now, last_ip = $ip, expires_at = $expires WHERE id = $id",
-                ("$id", session.SessionId), ("$now", Db.Format(now)), ("$ip", ip), ("$expires", Db.Format(now + SessionLifetime)));
+                ("$id", session.SessionId), ("$now", Db.Format(now)), ("$ip", ip),
+                ("$expires", Db.Format(now + SessionLifetime < hardExpiry ? now + SessionLifetime : hardExpiry)));
         }
         return session;
     }

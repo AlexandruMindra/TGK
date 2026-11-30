@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Net;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.RateLimiting;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
@@ -12,7 +14,10 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Routing;
+using KestrelServerLimits = Microsoft.AspNetCore.Server.Kestrel.Core.KestrelServerLimits;
+using MinDataRate = Microsoft.AspNetCore.Server.Kestrel.Core.MinDataRate;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using TGK.Protocol;
@@ -51,6 +56,33 @@ public sealed class ServerOptions
 
     /// <summary>Roughly how much item data one <c>GET /api/vault</c> returns before the client has to ask for the next page.</summary>
     public long PullPageBytes { get; init; } = Store.DefaultPullPageBytes;
+
+    /// <summary>
+    /// Prelogin, login, register and password change requests handled at once, from all clients together (the last three
+    /// run ~100k PBKDF2 rounds each), so that a flood from many addresses cannot take all CPUs.
+    /// </summary>
+    public int MaxConcurrentAuth { get; init; } = Environment.ProcessorCount;
+
+    /// <summary>Auth requests that may wait for a free slot; more are refused with 503 and <c>Retry-After</c>.</summary>
+    public int AuthQueueLimit { get; init; } = 2 * Environment.ProcessorCount;
+
+    /// <summary>How long a queued auth request waits for a slot before it is refused with 503.</summary>
+    public TimeSpan AuthQueueTimeout { get; init; } = TimeSpan.FromSeconds(10);
+}
+
+/// <summary>The global concurrency limit on the expensive auth endpoints (<see cref="ServerOptions.MaxConcurrentAuth"/>).</summary>
+public sealed class AuthConcurrencyGate(ServerOptions options) : IDisposable
+{
+    public ConcurrencyLimiter Limiter { get; } = new(new ConcurrencyLimiterOptions
+    {
+        PermitLimit = Math.Max(1, options.MaxConcurrentAuth),
+        QueueLimit = Math.Max(0, options.AuthQueueLimit),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+    });
+
+    public TimeSpan QueueTimeout => options.AuthQueueTimeout;
+
+    public void Dispose() => Limiter.Dispose();
 }
 
 /// <summary>The caller's session, set by the session middleware on endpoints that require one.</summary>
@@ -79,6 +111,26 @@ public static class Api
     {
         var ip = context.Connection.RemoteIpAddress;
         return ip is null ? null : (ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip).ToString();
+    }
+
+    /// <summary>The key of per-client limits (rate limit, sign-in lockout): see <see cref="ClientBucket(IPAddress?)"/>.</summary>
+    public static string ClientBucket(HttpContext context) => ClientBucket(context.Connection.RemoteIpAddress);
+
+    /// <summary>
+    /// An IPv4 address as is (also when IPv4-mapped IPv6), an IPv6 address by its /64 network: one subscriber usually
+    /// gets a whole /64, so keying single IPv6 addresses would let anyone bypass the per-client limits by rotating them.
+    /// </summary>
+    public static string ClientBucket(IPAddress? ip)
+    {
+        if (ip is null)
+            return "unknown";
+        if (ip.IsIPv4MappedToIPv6)
+            return ip.MapToIPv4().ToString();
+        if (ip.AddressFamily != AddressFamily.InterNetworkV6)
+            return ip.ToString();
+        byte[] bytes = ip.GetAddressBytes();
+        Array.Clear(bytes, 8, 8);
+        return new IPAddress(bytes) + "/64";
     }
 }
 
@@ -112,7 +164,7 @@ public static class ServerApp
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
             kestrel.AddServerHeader = false;
-            kestrel.Limits.MaxRequestBodySize = ProtocolConstants.MaxRequestBytes;
+            ConfigureLimits(kestrel.Limits);
             if (certificate is not null)
                 kestrel.ConfigureHttpsDefaults(https => https.ServerCertificate = certificate);
         });
@@ -122,7 +174,8 @@ public static class ServerApp
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton(sp => new Db(sp.GetRequiredService<ServerOptions>().DbPath));
         services.AddSingleton<Store>();
-        services.AddSingleton<LoginThrottle>();
+        services.AddSingleton(sp => new LoginThrottle(sp.GetRequiredService<TimeProvider>()));
+        services.AddSingleton<AuthConcurrencyGate>();
         services.ConfigureHttpJsonOptions(o => ProtocolJson.Apply(o.SerializerOptions));
         // Malformed bodies throw BadHttpRequestException, which HandleErrors turns into a JSON error.
         services.Configure<RouteHandlerOptions>(o => o.ThrowOnBadRequest = true);
@@ -132,7 +185,7 @@ public static class ServerApp
             o.OnRejected = (context, _) => new ValueTask(Api.WriteError(context.HttpContext, StatusCodes.Status429TooManyRequests,
                 ErrorCodes.RateLimited, "Too many requests. Try again in a minute."));
             o.AddPolicy(AuthRateLimitPolicy, context => RateLimitPartition.GetFixedWindowLimiter(
-                Api.ClientIp(context) ?? "unknown",
+                Api.ClientBucket(context),
                 _ => new FixedWindowRateLimiterOptions
                 {
                     PermitLimit = context.RequestServices.GetRequiredService<ServerOptions>().RateLimitPerMinute,
@@ -159,6 +212,7 @@ public static class ServerApp
         app.UseRouting();
         app.UseRateLimiter();
         app.Use(RequireSession);
+        app.Use(LimitAuthConcurrency);
 
         var api = app.MapGroup("/api");
         var authenticated = api.MapGroup("").WithMetadata(new RequiresSession());
@@ -167,6 +221,21 @@ public static class ServerApp
         VaultEndpoints.Map(authenticated);
         app.MapFallback(() => Api.Error(StatusCodes.Status404NotFound, ErrorCodes.NotFound, "Not found."));
         return app;
+    }
+
+    /// <summary>
+    /// Connection limits for a server on the internet: slow or idle clients (slowloris) are dropped instead of
+    /// holding connections open. HAProxy in front has its own timeouts; these protect a directly exposed server too.
+    /// </summary>
+    internal static void ConfigureLimits(KestrelServerLimits limits)
+    {
+        limits.MaxRequestBodySize = ProtocolConstants.MaxRequestBytes;
+        limits.RequestHeadersTimeout = TimeSpan.FromSeconds(15);
+        limits.KeepAliveTimeout = TimeSpan.FromSeconds(75);
+        limits.MaxRequestHeadersTotalSize = 32 * 1024;
+        limits.MaxRequestLineSize = 8 * 1024;
+        limits.MinRequestBodyDataRate = new MinDataRate(bytesPerSecond: 240, gracePeriod: TimeSpan.FromSeconds(5));
+        limits.MinResponseDataRate = new MinDataRate(bytesPerSecond: 240, gracePeriod: TimeSpan.FromSeconds(5));
     }
 
     /// <summary>Forwarded headers are honoured from loopback (the defaults) and from <paramref name="knownProxies"/>.</summary>
@@ -207,11 +276,13 @@ public static class ServerApp
         }
         catch (BadHttpRequestException e) when (!context.Response.HasStarted)
         {
+            // Generic messages on purpose: the framework's own mention .NET types and parameters. The JSON path is enough.
             if (e.StatusCode == StatusCodes.Status413PayloadTooLarge)
                 await Api.WriteError(context, e.StatusCode, ErrorCodes.PayloadTooLarge, "Request body too large.");
             else
                 await Api.WriteError(context, StatusCodes.Status400BadRequest, ErrorCodes.ValidationFailed,
-                    e.InnerException is JsonException json ? json.Message : e.Message);
+                    e.InnerException is JsonException { Path: { Length: > 1 } path }
+                        ? $"The request body is not valid (at {path})." : "The request body is missing or not valid.");
         }
         catch (Exception e) when (!context.Response.HasStarted && !context.RequestAborted.IsCancellationRequested)
         {
@@ -229,6 +300,45 @@ public static class ServerApp
         if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } feature)
             feature.MaxRequestBodySize = limit; // enforced by Kestrel for chunked bodies
         return next(context);
+    }
+
+    /// <summary>
+    /// Admits at most <see cref="ServerOptions.MaxConcurrentAuth"/> requests to the auth endpoints (those under the
+    /// auth rate limit policy) at a time, with a short queue; the rest get 503 with <c>Retry-After</c>. Runs after the
+    /// per-IP rate limiter, so one client cannot fill the queue on its own.
+    /// </summary>
+    private static async Task LimitAuthConcurrency(HttpContext context, RequestDelegate next)
+    {
+        if (context.GetEndpoint()?.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName != AuthRateLimitPolicy)
+        {
+            await next(context);
+            return;
+        }
+
+        var gate = context.RequestServices.GetRequiredService<AuthConcurrencyGate>();
+        RateLimitLease? lease = null;
+        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted))
+        {
+            timeout.CancelAfter(gate.QueueTimeout);
+            try
+            {
+                lease = await gate.Limiter.AcquireAsync(1, timeout.Token);
+            }
+            catch (OperationCanceledException) when (!context.RequestAborted.IsCancellationRequested)
+            {
+                // waited too long in the queue
+            }
+        }
+        using (lease)
+        {
+            if (lease is not { IsAcquired: true })
+            {
+                context.Response.Headers.RetryAfter = "5";
+                await Api.WriteError(context, StatusCodes.Status503ServiceUnavailable, "server_busy", "The server is busy. Try again in a few seconds.");
+                return;
+            }
+            await next(context);
+        }
     }
 
     private static Task RequireSession(HttpContext context, RequestDelegate next)

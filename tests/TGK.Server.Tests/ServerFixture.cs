@@ -6,6 +6,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -29,10 +30,26 @@ public sealed class TestClock : TimeProvider
 
 public sealed record TestUser(string Username, string UserId, byte[] AuthKey, byte[] Salt, byte[] WrappedVaultKey, string Secret, string Token, string SessionId);
 
-/// <summary>An in-memory server on its own temporary database, with a controllable clock. One per test class.</summary>
+/// <summary>
+/// An in-memory server on its own temporary database, with a controllable clock. One per test class. Self-registration
+/// is opened (a new database starts with it closed) unless <see cref="OpenRegistration"/> is false.
+/// </summary>
 public class ServerFixture : WebApplicationFactory<Program>
 {
+    /// <summary>Request header the test host takes the client's IP address from (the test server has none).</summary>
+    public const string ClientIpHeader = "X-Test-Client-Ip";
+
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "tgk-server-tests", Guid.NewGuid().ToString("N"));
+
+    public ServerFixture() : this(openRegistration: true)
+    {
+    }
+
+    protected ServerFixture(bool openRegistration)
+    {
+        if (openRegistration)
+            new Store(new Db(DbPath), TimeProvider.System).RegistrationOpen = true;
+    }
 
     public string DbPath => Path.Combine(_directory, "tgk.db");
 
@@ -42,14 +59,40 @@ public class ServerFixture : WebApplicationFactory<Program>
 
     protected virtual int RateLimit => 100_000;
 
+    protected virtual int MaxConcurrentAuth => 64;
+
+    protected virtual int AuthQueueLimit => 64;
+
+    protected virtual TimeSpan AuthQueueTimeout => TimeSpan.FromSeconds(10);
+
     public long PullPageBytes { get; init; } = Store.DefaultPullPageBytes;
 
     protected override void ConfigureWebHost(IWebHostBuilder builder) =>
         builder.ConfigureTestServices(services =>
         {
-            services.AddSingleton(new ServerOptions { DbPath = DbPath, RateLimitPerMinute = RateLimit, PullPageBytes = PullPageBytes });
+            services.AddSingleton(new ServerOptions
+            {
+                DbPath = DbPath, RateLimitPerMinute = RateLimit, PullPageBytes = PullPageBytes,
+                MaxConcurrentAuth = MaxConcurrentAuth, AuthQueueLimit = AuthQueueLimit, AuthQueueTimeout = AuthQueueTimeout,
+            });
             services.AddSingleton<TimeProvider>(Clock);
+            services.AddSingleton<IStartupFilter, ClientIpFromHeader>();
         });
+
+    /// <summary>Sets the connection's remote address from <see cref="ClientIpHeader"/>, ahead of the server's pipeline.</summary>
+    private sealed class ClientIpFromHeader : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use((context, nextMiddleware) =>
+            {
+                if (context.Request.Headers.TryGetValue(ClientIpHeader, out var value))
+                    context.Connection.RemoteIpAddress = IPAddress.Parse(value.ToString());
+                return nextMiddleware(context);
+            });
+            next(app);
+        };
+    }
 
     public override async ValueTask DisposeAsync()
     {
@@ -59,11 +102,13 @@ public class ServerFixture : WebApplicationFactory<Program>
         GC.SuppressFinalize(this);
     }
 
-    public HttpClient Client(string? token = null)
+    public HttpClient Client(string? token = null, string? ip = null)
     {
         var client = CreateClient();
         if (token is not null)
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        if (ip is not null)
+            client.DefaultRequestHeaders.Add(ClientIpHeader, ip);
         return client;
     }
 
@@ -96,8 +141,8 @@ public class ServerFixture : WebApplicationFactory<Program>
         return (response, new TestUser(username, "", authKey, salt, wrapped, secret, "", ""));
     }
 
-    public Task<HttpResponseMessage> LoginAsync(TestUser user, string? code, byte[]? authKey = null, string? newTotpSecret = null) =>
-        Client().PostJsonAsync("/api/login",
+    public Task<HttpResponseMessage> LoginAsync(TestUser user, string? code, byte[]? authKey = null, string? newTotpSecret = null, string? ip = null) =>
+        Client(ip: ip).PostJsonAsync("/api/login",
             new LoginRequest(user.Username, authKey ?? user.AuthKey, "test-device", "linux", code, newTotpSecret));
 
     /// <summary>Signs in with a fresh code and returns the new session token.</summary>

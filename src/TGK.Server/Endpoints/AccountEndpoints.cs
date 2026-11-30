@@ -51,20 +51,22 @@ public static class AccountEndpoints
     {
         if (UsernameRules.Validate(request.Username) is { } reason)
             return Api.Invalid(reason);
-        // An invited username can only be claimed with its code; everyone else needs open registration.
+        // An invited username can only be claimed with its code; everyone else needs open registration. Without a
+        // code, closed registration is checked first: every name then gets the same answer, so pending invites (and
+        // accounts) cannot be enumerated.
         var invite = store.FindInvite(request.Username);
         if (!string.IsNullOrWhiteSpace(request.InviteCode))
         {
             if (invite is null || !Store.CheckInviteCode(invite, request.InviteCode))
                 return Api.Error(StatusCodes.Status403Forbidden, ErrorCodes.InviteInvalid, "The invite code is not valid for this username or has expired.");
         }
-        else if (invite is not null)
-        {
-            return Api.Error(StatusCodes.Status409Conflict, ErrorCodes.UsernameTaken, "That username is taken.");
-        }
         else if (!store.RegistrationOpen)
         {
             return Api.Error(StatusCodes.Status403Forbidden, ErrorCodes.RegistrationClosed, "Registration is closed on this server.");
+        }
+        else if (invite is not null)
+        {
+            return Api.Error(StatusCodes.Status409Conflict, ErrorCodes.UsernameTaken, "That username is taken.");
         }
         if (ValidateKeyMaterial(request.AuthKey, request.Salt, request.Kdf, request.WrappedVaultKey) is { } invalid)
             return invalid;
@@ -86,11 +88,12 @@ public static class AccountEndpoints
     {
         var log = Log(logs);
         string? ip = Api.ClientIp(http);
+        string bucket = Api.ClientBucket(http); // lockouts are per username and client network: see LoginThrottle
         if (request.AuthKey.Length != VaultCrypto.KeySize)
             return Api.Invalid("authKey must be 32 bytes.");
         if (UsernameRules.Validate(request.Username) is not null)
             return InvalidCredentials(); // no such account can exist
-        if (throttle.IsLocked(request.Username))
+        if (throttle.IsLocked(request.Username, bucket))
         {
             log.LogWarning("Login for {Username} from {Ip} refused: locked out", request.Username, ip);
             return Api.Error(StatusCodes.Status429TooManyRequests, ErrorCodes.RateLimited, "Too many failed sign-ins. Try again in a few minutes.");
@@ -122,7 +125,7 @@ public static class AccountEndpoints
             return Failed("bad or reused TOTP code", TotpInvalid());
         }
 
-        throttle.Reset(request.Username);
+        throttle.Reset(request.Username, bucket);
         string device = Label(request.DeviceName);
         var (token, sessionId) = store.CreateSession(user.Id, device, Label(request.Platform), ip);
         log.LogInformation("User {Username} signed in from {Ip} ({Device})", user.Username, ip, device);
@@ -130,37 +133,38 @@ public static class AccountEndpoints
 
         IResult Failed(string reason, IResult result)
         {
-            throttle.RecordFailure(request.Username);
+            throttle.RecordFailure(request.Username, bucket);
             log.LogWarning("Login for {Username} from {Ip} failed: {Reason}", request.Username, ip, reason);
             return result;
         }
     }
 
     private static IResult ChangePassword(
-        ChangePasswordRequest request, AuthSession auth, Store store, LoginThrottle throttle, TimeProvider clock, ILoggerFactory logs)
+        ChangePasswordRequest request, AuthSession auth, HttpContext http, Store store, LoginThrottle throttle, TimeProvider clock, ILoggerFactory logs)
     {
+        string bucket = Api.ClientBucket(http);
         if (request.CurrentAuthKey.Length != VaultCrypto.KeySize)
             return Api.Invalid("currentAuthKey must be 32 bytes.");
         if (ValidateKeyMaterial(request.NewAuthKey, request.NewSalt, request.NewKdf, request.NewWrappedVaultKey) is { } invalid)
             return invalid;
-        if (throttle.IsLocked(auth.Username))
+        if (throttle.IsLocked(auth.Username, bucket))
             return Api.Error(StatusCodes.Status429TooManyRequests, ErrorCodes.RateLimited, "Too many failed attempts. Try again in a few minutes.");
 
         var user = store.GetUser(auth.UserId)!;
         if (!Store.CheckAuthKey(user, request.CurrentAuthKey))
         {
-            throttle.RecordFailure(auth.Username);
+            throttle.RecordFailure(auth.Username, bucket);
             return InvalidCredentials();
         }
         if (user.TotpSecret is null)
             return Api.Error(StatusCodes.Status403Forbidden, ErrorCodes.TotpSetupRequired, "Set up an authenticator app first.");
         if (!Totp.Verify(user.TotpSecret, request.TotpCode, clock.GetUtcNow(), user.TotpLastStep, out long step) || !store.AdvanceTotpStep(user.Id, step))
         {
-            throttle.RecordFailure(auth.Username);
+            throttle.RecordFailure(auth.Username, bucket);
             return TotpInvalid();
         }
 
-        throttle.Reset(auth.Username);
+        throttle.Reset(auth.Username, bucket);
         store.ChangePassword(user.Id, request.NewAuthKey, request.NewSalt, request.NewKdf, request.NewWrappedVaultKey);
         int revoked = request.RevokeOtherSessions ? store.RevokeSessions(user.Id, auth.SessionId) : 0;
         Log(logs).LogInformation("User {Username} changed their password ({Revoked} other sessions revoked)", user.Username, revoked);

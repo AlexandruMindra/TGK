@@ -110,8 +110,10 @@ public sealed class Db
             transaction.Commit();
         }
 
+        // A new database starts with self-registration closed (tgk-server registration on opens it; invites work
+        // either way). Existing databases keep their setting.
         connection.Execute(
-            "INSERT OR IGNORE INTO settings(key, value) VALUES('pepper', $pepper), ('registration_open', '1')",
+            "INSERT OR IGNORE INTO settings(key, value) VALUES('pepper', $pepper), ('registration_open', '0')",
             ("$pepper", Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))));
     }
 }

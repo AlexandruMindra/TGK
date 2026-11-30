@@ -35,8 +35,13 @@ public sealed class CliTests(ServerFixture server) : IClassFixture<ServerFixture
         Assert.Equal(0, Run("", "registration", "off").Code);
         try
         {
-            // The name is reserved for the code holder; the code works while registration is off, once.
-            await (await server.TryRegisterAsync("cli-made")).Response.AssertErrorAsync(HttpStatusCode.Conflict, ErrorCodes.UsernameTaken);
+            // The name is reserved for the code holder; the code works while registration is off, once. Without a code,
+            // an invited name gets the same answer as any other, so pending invites cannot be enumerated.
+            var invited = (await server.TryRegisterAsync("cli-made")).Response;
+            var notInvited = (await server.TryRegisterAsync("not-invited")).Response;
+            await invited.AssertErrorAsync(HttpStatusCode.Forbidden, ErrorCodes.RegistrationClosed);
+            Assert.Equal(notInvited.StatusCode, invited.StatusCode);
+            Assert.Equal(await notInvited.Content.ReadAsStringAsync(), await invited.Content.ReadAsStringAsync());
             await (await server.TryRegisterAsync("cli-made", "AAAA-BBBB-CCCC-DDDD")).Response.AssertErrorAsync(HttpStatusCode.Forbidden, ErrorCodes.InviteInvalid);
             await (await server.TryRegisterAsync("someone-else", invite)).Response.AssertErrorAsync(HttpStatusCode.Forbidden, ErrorCodes.InviteInvalid);
             await (await server.TryRegisterAsync("someone-else")).Response.AssertErrorAsync(HttpStatusCode.Forbidden, ErrorCodes.RegistrationClosed);
@@ -49,6 +54,9 @@ public sealed class CliTests(ServerFixture server) : IClassFixture<ServerFixture
         {
             Run("", "registration", "on");
         }
+        // With registration open, an invited name stays reserved for the code holder.
+        Assert.Equal(0, Run("", "user", "create", "cli-reserved").Code);
+        await (await server.TryRegisterAsync("cli-reserved")).Response.AssertErrorAsync(HttpStatusCode.Conflict, ErrorCodes.UsernameTaken);
 
         Assert.Equal(1, Run("", "user", "create", "cli-made").Code); // exists now
         Assert.Equal(0, Run("", "user", "create", "cli-later").Code);
