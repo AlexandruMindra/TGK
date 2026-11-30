@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace TGK.Core.Models;
 
@@ -17,5 +20,14 @@ public sealed class KnownHost
     public bool Matches(string host, int port) =>
         Port == port && string.Equals(Host, host, StringComparison.OrdinalIgnoreCase);
 
-    public KnownHost Clone() => (KnownHost)MemberwiseClone();
+    /// <summary>Members this version does not know (e.g. from a newer client), kept so that saving does not drop them.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Unknown { get; set; }
+
+    public KnownHost Clone()
+    {
+        var copy = (KnownHost)MemberwiseClone();
+        copy.Unknown = Unknown is null ? null : new(Unknown);
+        return copy;
+    }
 }
