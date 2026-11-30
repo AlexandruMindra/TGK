@@ -122,7 +122,7 @@ internal sealed class VaultApiClient : IDisposable
         };
         string message = code switch
         {
-            VaultError.InvalidCredentials => "Invalid username or password.",
+            VaultError.InvalidCredentials => "Wrong username, password or authenticator code.",
             VaultError.TotpRequired => "Enter the code from your authenticator app.",
             VaultError.TotpInvalid => "That authenticator code is wrong or was already used. Wait for the next code and try again.",
             VaultError.TotpSetupRequired => "Your authenticator was reset by the administrator. Set up a new one to sign in.",

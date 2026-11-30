@@ -250,6 +250,44 @@ public sealed class SyncConflictTests : IDisposable
     }
 
     [Fact]
+    public async Task After_a_restore_an_edit_another_device_made_since_is_not_overwritten()
+    {
+        var host = new HostEntry { Name = "h", Host = "10.0.0.9", Notes = "v1" };
+        _server.PutItem(User, Codec.IdOf(host), Seal(host));
+        var backup = _server.GetItem(User, Codec.IdOf(host))!;
+        RemoteVaultService vault = await LoggedInAsync();
+        var notices = new List<string>();
+        vault.Notice += notices.Add;
+        // More history this device saw: the host edited again, and other entries.
+        EditElsewhere(host.Id, h => h.Notes = "v2");
+        for (int i = 0; i < 9; i++)
+        {
+            var other = new HostEntry { Name = $"o{i}", Host = "x" };
+            _server.PutItem(User, Codec.IdOf(other), Seal(other));
+        }
+        await vault.SyncAsync(Ct);
+        Assert.Equal("v2", vault.Current.Hosts.Single(h => h.Name == "h").Notes);
+
+        // The admin rolls the server back to when the host said "v1"; another device then edits it.
+        string id = Codec.IdOf(host);
+        _server.Change(User, user =>
+        {
+            user.Items.Clear();
+            user.Items[id] = backup;
+            user.Revision = backup.Revision;
+        });
+        EditElsewhere(host.Id, h => h.Notes = "edited after the restore");
+
+        await vault.SyncAsync(Ct);
+        await WaitUntilAsync(() => vault.PendingChanges == 0 && notices.Count > 0);
+        Assert.Equal("edited after the restore", Stored<HostEntry>(host.Id).Notes);
+        Assert.Equal("edited after the restore", vault.Current.Hosts.Single(h => h.Name == "h").Notes);
+        // The entries the backup lacked entirely come back from this device.
+        Assert.Equal(10, _server.GetUser(User).Items.Values.Count(i => !i.Deleted));
+        Assert.Contains("restored from an older backup", Assert.Single(notices));
+    }
+
+    [Fact]
     public async Task An_outdated_server_is_refused_before_the_password_is_used()
     {
         _server.Protocol = 1;

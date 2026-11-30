@@ -172,7 +172,7 @@ public sealed class LocalMigrationTests : IAsyncLifetime
         await vault.AddKnownHostAsync(new KnownHost { Host = "local-only.example", Port = 22, KeyType = "ssh-ed25519", FingerprintSha256 = "SHA256:only" });
 
         MigrationResult wrongCode = await migration.LocalToExistingAccountAsync(ServerUrl, "dave", Password, _server.WrongCode(secret), false, true);
-        Assert.Equal(VaultError.TotpInvalid, wrongCode.Login.ErrorCode);
+        Assert.Equal(VaultError.InvalidCredentials, wrongCode.Login.ErrorCode);
         Assert.Equal(VaultMode.Local, vault.Mode);
         Assert.True(vault.Local.IsLoggedIn);
 

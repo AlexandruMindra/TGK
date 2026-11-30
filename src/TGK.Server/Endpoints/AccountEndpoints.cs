@@ -101,13 +101,32 @@ public static class AccountEndpoints
         }
 
         var user = store.FindUser(request.Username);
-        if (!Store.CheckAuthKey(user, request.AuthKey) || user is null)
-            return Failed("bad credentials", InvalidCredentials());
-        if (user.Disabled)
-            return Api.Error(StatusCodes.Status403Forbidden, ErrorCodes.AccountDisabled, "This account is disabled.");
+        bool enrolling = user is { TotpSecret: null }; // the admin reset its authenticator: the password alone counts
+        if (enrolling && throttle.IsLocked(request.Username, LoginThrottle.AnyNetwork))
+        {
+            log.LogWarning("Login for {Username} from {Ip} refused: locked out (waiting for a new authenticator)", request.Username, ip);
+            return Api.Error(StatusCodes.Status429TooManyRequests, ErrorCodes.RateLimited, "Too many failed sign-ins. Try again in a few minutes.");
+        }
 
+        // Without a code, ask for one before looking at the password (also for unknown users), so the answer never says
+        // whether the password was right.
+        if (!enrolling && string.IsNullOrWhiteSpace(request.TotpCode))
+            return Api.Error(StatusCodes.Status401Unauthorized, ErrorCodes.TotpRequired, "Enter the code from your authenticator app.");
+
+        bool passwordOk = Store.CheckAuthKey(user, request.AuthKey) && user is not null;
+        if (enrolling && !passwordOk)
+            return Failed("bad credentials (waiting for a new authenticator)", InvalidCredentials());
         var now = clock.GetUtcNow();
-        if (user.TotpSecret is null)
+        if (!enrolling)
+        {
+            // A wrong password and a wrong or reused code get the same answer; the code is checked (and its step used up)
+            // only with the right password.
+            if (!passwordOk || !Totp.Verify(user!.TotpSecret!, request.TotpCode, now, user.TotpLastStep, out long step) || !store.AdvanceTotpStep(user.Id, step))
+                return Failed(passwordOk ? "bad or reused TOTP code" : "bad credentials", InvalidCredentials());
+        }
+        if (user!.Disabled)
+            return Api.Error(StatusCodes.Status403Forbidden, ErrorCodes.AccountDisabled, "This account is disabled.");
+        if (enrolling)
         {
             if (request.NewTotpSecret is null)
                 return Api.Error(StatusCodes.Status403Forbidden, ErrorCodes.TotpSetupRequired, "Set up an authenticator app to continue.");
@@ -116,14 +135,7 @@ public static class AccountEndpoints
             if (!Totp.Verify(request.NewTotpSecret, request.TotpCode, now, 0, out long step) || !store.EnrollTotp(user.Id, request.NewTotpSecret, step))
                 return Failed("bad TOTP code (enrollment)", TotpInvalid());
             log.LogInformation("User {Username} enrolled a new authenticator", user.Username);
-        }
-        else if (string.IsNullOrWhiteSpace(request.TotpCode))
-        {
-            return Api.Error(StatusCodes.Status401Unauthorized, ErrorCodes.TotpRequired, "Enter the code from your authenticator app.");
-        }
-        else if (!Totp.Verify(user.TotpSecret, request.TotpCode, now, user.TotpLastStep, out long step) || !store.AdvanceTotpStep(user.Id, step))
-        {
-            return Failed("bad or reused TOTP code", TotpInvalid());
+            throttle.Reset(request.Username, LoginThrottle.AnyNetwork);
         }
 
         throttle.Reset(request.Username, bucket);
@@ -135,6 +147,8 @@ public static class AccountEndpoints
         IResult Failed(string reason, IResult result)
         {
             throttle.RecordFailure(request.Username, bucket);
+            if (enrolling)
+                throttle.RecordFailure(request.Username, LoginThrottle.AnyNetwork);
             log.LogWarning("Login for {Username} from {Ip} failed: {Reason}", request.Username, ip, reason);
             return result;
         }

@@ -183,10 +183,12 @@ download_release() { # version
 
 # Waits up to TGK_HEALTH_TIMEOUT seconds for /api/info to answer with exactly this version.
 wait_healthy() { # version
-  local url body deadline=$((SECONDS + TGK_HEALTH_TIMEOUT))
+  local url body deadline=$((SECONDS + TGK_HEALTH_TIMEOUT)) insecure=()
   url=$(health_url)
+  # Serving HTTPS itself (--cert), its certificate names the public host, not loopback: skip the name check there only.
+  [[ "$url" == https://127.0.0.1[:/]* || "$url" == https://localhost[:/]* || "$url" == "https://[::1]"* ]] && insecure=(-k)
   while [ "$SECONDS" -lt "$deadline" ]; do
-    if body=$(curl -fsS --max-time 3 "$url" 2>/dev/null) && [[ "$body" == *"\"version\":\"$1\""* ]]; then
+    if body=$(curl -fsS "${insecure[@]}" --max-time 3 "$url" 2>/dev/null) && [[ "$body" == *"\"version\":\"$1\""* ]]; then
       return 0
     fi
     # 226/NAMESPACE (a container that can't set up the sandbox) does not go away by waiting.
@@ -316,11 +318,11 @@ update_exit() {
 }
 
 cmd_update() {
-  local force=0
+  local force=0 auto=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --force) force=1 ;;
-      --auto) ;; # the timer's run; the same as without it
+      --auto) auto=1 ;; # the timer's run: does nothing while TGK_AUTO_UPDATE is not 1
       *) die "unknown option '$1' for update." ;;
     esac
     shift
@@ -328,6 +330,10 @@ cmd_update() {
   need_root
   load_config
   [ -f "$PREFIX/VERSION" ] || die "tgk-server is not installed here; run: tgk-server-manage install"
+  if [ "$auto" = 1 ] && [ "$TGK_AUTO_UPDATE" != 1 ]; then
+    log "Automatic updates are off (TGK_AUTO_UPDATE in $CONFIG): not checking. tgk-server-manage update updates by hand."
+    return 0
+  fi
   take_lock
   trap update_exit EXIT
   trap 'exit 129' HUP
@@ -374,8 +380,10 @@ cmd_update() {
   systemctl start tgk-server || true
   if wait_healthy "$target"; then
     UPDATE_PHASE=""
-    echo "$current" > "$PREFIX/PREVIOUS"
-    echo "$snap" > "$PREFIX/PREVIOUS_SNAPSHOT"
+    if [ "$target" != "$current" ]; then # a reinstall (update --force) keeps the way back to the version before it
+      echo "$current" > "$PREFIX/PREVIOUS"
+      echo "$snap" > "$PREFIX/PREVIOUS_SNAPSHOT"
+    fi
     rm -f "$PREFIX/FAILED"
     install -m 0755 "$PREFIX/releases/$target/tgk-server-manage" "$SELF.new" && mv -f "$SELF.new" "$SELF"
     prune

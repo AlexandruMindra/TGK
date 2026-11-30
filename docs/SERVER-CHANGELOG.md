@@ -45,6 +45,12 @@ repository since TGK 0.1.0) or taken from the client's nightly builds.
 
 - **A new database starts with self-registration closed**, also without the installer (`tgk-server registration on`
   opens it). Existing databases keep their setting.
+- **A sign-in no longer tells whether the password was right**: without a code the server asks for one first, and a
+  wrong password and a wrong or reused code get the same `invalid_credentials`. Accounts waiting for a new
+  authenticator (after `user reset-totp`) are locked for everyone after 5 failures from all networks together.
+- **A warning in the log** when requests carry `X-Forwarded-For` from a proxy that is not trusted (`--known-proxy`).
+- **`tgk-server-manage`**: `TGK_AUTO_UPDATE=0` in server.env now stops the nightly update; the health check also works
+  when the server serves HTTPS itself; `update --force` of the installed version keeps the way back for `rollback`.
 - **Sign-in lockouts apply per username and client network**: someone else's failed attempts can no longer lock a user
   out. Failure counts expire after the 5-minute window, and a full lockout table drops only its oldest entries.
 - **Per-client limits count an IPv6 client by its /64** and an IPv4-mapped address as IPv4.

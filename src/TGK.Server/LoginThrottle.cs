@@ -19,12 +19,19 @@ namespace TGK.Server;
 /// <item>every guess costs the attacker the client-side password KDF and the server a PBKDF2 run
 /// (<see cref="Store.VerifierIterations"/>), and the expensive endpoints have a global concurrency cap, so even a
 /// distributed attacker gets few guesses per second in total;</item>
-/// <item>the password alone is not enough: every sign-in also needs a fresh TOTP code, and a wrong code counts as a
-/// failure too.</item>
+/// <item>the password alone is not enough, and a guess does not even reveal whether the password was right: without a
+/// code the server asks for one before looking at the password, and a wrong password and a wrong (or reused) code get
+/// the same answer and both count as a failure.</item>
 /// </list>
+/// The exception is an account whose authenticator the admin reset: until its user enrolls a new one, the password
+/// alone signs in (and enrolls). Its failures also count under <see cref="AnyNetwork"/>, so it is locked for everyone
+/// after <see cref="MaxFailures"/> failures from all networks together.
 /// </remarks>
 public sealed class LoginThrottle(TimeProvider clock, int maxEntries = LoginThrottle.DefaultMaxEntries)
 {
+    /// <summary>The client bucket that counts every network together (accounts waiting for a new authenticator).</summary>
+    public const string AnyNetwork = "*";
+
     public const int MaxFailures = 5;
     public static readonly TimeSpan LockoutDuration = TimeSpan.FromMinutes(5);
     public const int DefaultMaxEntries = 10_000;

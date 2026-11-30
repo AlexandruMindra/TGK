@@ -394,7 +394,11 @@ jobs:
           latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name || true)
           if [[ "$latest" != v* ]]; then
             client=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 100 \
-              --json tagName --jq '[.[] | select(.tagName | startswith("v"))][0].tagName')
-            echo "::warning::The latest release was '$latest', not a client release; marking $client as latest again."
-            gh release edit "$client" --repo "$GITHUB_REPOSITORY" --latest
+              --json tagName --jq '[.[] | select(.tagName | startswith("v"))][0].tagName // empty')
+            if [ -z "$client" ]; then
+              echo "::warning::The latest release is '$latest' and there is no client release to mark latest instead."
+            else
+              echo "::warning::The latest release was '$latest', not a client release; marking $client as latest again."
+              gh release edit "$client" --repo "$GITHUB_REPOSITORY" --latest
+            fi
           fi

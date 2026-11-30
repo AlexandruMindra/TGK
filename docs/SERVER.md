@@ -217,7 +217,8 @@ tgk-server --db /var/lib/tgk/tgk.db backup /backups/tgk-$(date +%F).db
 
 To restore, stop the server, put the backup at the `--db` path, delete any `tgk.db-wal` and `tgk.db-shm` files
 next to it, and start the server again. Clients notice the older state by themselves (they compare the server's list
-of items with what they synced) and upload again what the backup lacks.
+of items with what they synced): they upload again the entries the backup lacks entirely, keep everything else as the
+server has it (so a rollback stays a rollback), and tell their users what went back.
 
 ## Client versions
 
@@ -256,7 +257,10 @@ overwrite, are refused with "update TGK"; TGK 0.5 refuses servers older than pro
 - **Brute force.** Auth endpoints are rate-limited per client (an IPv6 client counts by its /64 network, an
   IPv4-mapped address as IPv4). After 5 failed sign-ins within 5 minutes, a username is locked for 5 minutes for the
   network the failures came from: someone else's failures cannot lock a user out. Unknown usernames are locked the
-  same way, so a lockout reveals nothing. A wrong authenticator code counts as a failure too. The counters are kept in
+  same way, so a lockout reveals nothing. A sign-in never tells whether the password was right: without a code the
+  server asks for one before checking the password, and a wrong password and a wrong (or reused) code get the same
+  answer and both count as failures. An account whose authenticator the admin reset (`user reset-totp`) signs in with
+  the password alone until its user sets up a new one, so its failures from all networks add up to one lockout. The counters are kept in
   memory and reset when the server restarts.
 - **CPU floods.** At most one prelogin, login, registration or password change per CPU runs at a time, from all
   clients together (each costs a password hash). A few more wait briefly; the rest get `503` with `Retry-After`.

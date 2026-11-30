@@ -175,11 +175,14 @@ public sealed class AccountTests(ServerFixture server) : IClassFixture<ServerFix
     {
         var user = await server.RegisterAsync();
         await (await server.LoginAsync(user, null)).AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.TotpRequired);
-        await (await server.LoginAsync(user, server.WrongCode(user.Secret))).AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.TotpInvalid);
+        // Without a code a wrong password gets the same answer: nothing tells a guesser whether the password was right.
+        await (await server.LoginAsync(user, null, authKey: RandomNumberGenerator.GetBytes(32))).AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.TotpRequired);
+        // A wrong code and a wrong password are indistinguishable too.
+        await (await server.LoginAsync(user, server.WrongCode(user.Secret))).AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.InvalidCredentials);
 
         string code = server.NextCode(user.Secret);
         Assert.Equal(HttpStatusCode.OK, (await server.LoginAsync(user, code)).StatusCode);
-        await (await server.LoginAsync(user, code)).AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.TotpInvalid); // replay
+        await (await server.LoginAsync(user, code)).AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.InvalidCredentials); // replay
     }
 
     [Fact]
@@ -208,7 +211,26 @@ public sealed class AccountTests(ServerFixture server) : IClassFixture<ServerFix
 
         var enrolled = user with { Secret = secret };
         await server.SignInAsync(enrolled);
-        await (await server.LoginAsync(user, server.NextCode(user.Secret))).AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.TotpInvalid);
+        await (await server.LoginAsync(user, server.NextCode(user.Secret))).AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.InvalidCredentials);
+    }
+
+    [Fact]
+    public async Task Login_WaitingForANewAuthenticator_IsLockedForEveryNetworkAfterRepeatedFailures()
+    {
+        // While the authenticator is reset the password alone counts, so failures from all networks add up.
+        var user = await server.RegisterAsync();
+        server.Store.ResetTotp(user.UserId);
+        for (int i = 0; i < LoginThrottle.MaxFailures; i++)
+        {
+            var guess = server.Client();
+            guess.DefaultRequestHeaders.Add("X-Test-Client-Ip", $"203.0.113.{i + 1}");
+            var response = await guess.PostJsonAsync("/api/login", new LoginRequest(user.Username, RandomNumberGenerator.GetBytes(32), "d", "p"));
+            await response.AssertErrorAsync(HttpStatusCode.Unauthorized, ErrorCodes.InvalidCredentials);
+        }
+        var owner = server.Client();
+        owner.DefaultRequestHeaders.Add("X-Test-Client-Ip", "198.51.100.7");
+        await (await owner.PostJsonAsync("/api/login", new LoginRequest(user.Username, user.AuthKey, "d", "p")))
+            .AssertErrorAsync(HttpStatusCode.TooManyRequests, ErrorCodes.RateLimited);
     }
 
     [Fact]

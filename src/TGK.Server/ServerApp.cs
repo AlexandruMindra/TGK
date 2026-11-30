@@ -208,6 +208,7 @@ public static class ServerApp
         app.Use(HandleErrors);
         if (trustProxy)
             app.UseForwardedHeaders(ForwardedOptions(options.KnownProxies));
+        app.Use(WarnAboutUntrustedProxy(app.Logger));
         app.Use(LimitBodySize);
         app.Use(ProtocolGate.Check);
         app.UseRouting();
@@ -240,6 +241,26 @@ public static class ServerApp
     }
 
     /// <summary>Forwarded headers are honoured from loopback (the defaults) and from <paramref name="knownProxies"/>.</summary>
+    /// <summary>
+    /// Logs (once per peer) a request that still carries <c>X-Forwarded-For</c> after the forwarded-headers step: a proxy
+    /// this server does not trust. Behind it every client has the proxy's address, so they share one rate limit and one
+    /// lockout: the admin should pass <c>--known-proxy</c>.
+    /// </summary>
+    private static Func<HttpContext, Func<Task>, Task> WarnAboutUntrustedProxy(ILogger logger)
+    {
+        var warned = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
+        return (context, next) =>
+        {
+            if (context.Request.Headers.ContainsKey("X-Forwarded-For") && context.Connection.RemoteIpAddress is { } peer
+                && warned.Count < 64 && warned.TryAdd(peer.ToString(), true))
+            {
+                logger.LogWarning("Requests from {Peer} carry X-Forwarded-For, but that proxy is not trusted: all its clients share one address " +
+                    "(one rate limit, one lockout). If it is your reverse proxy, start tgk-server with --known-proxy {Peer}.", peer, peer);
+            }
+            return next();
+        };
+    }
+
     internal static ForwardedHeadersOptions ForwardedOptions(IReadOnlyList<string> knownProxies)
     {
         var forwarded = new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto };

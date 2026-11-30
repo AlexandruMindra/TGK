@@ -854,24 +854,21 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
     /// <summary>Downloads the changes since the last pull, page by page, and shows those without a pending local edit.</summary>
     private async Task PullAsync(Session session, CancellationToken ct)
     {
-        bool reset = false;
         var notices = new List<string>();
         try
         {
-            reset = await PullPagesAsync(session, notices, ct).ConfigureAwait(false);
+            if (await PullPagesAsync(session, notices, ct).ConfigureAwait(false))
+                await ResyncAfterRestoreAsync(session, null, notices, ct).ConfigureAwait(false);
         }
         finally
         {
             RaiseNotices(notices);
         }
-        if (reset)
-            session.Wake.Release();
     }
 
-    /// <summary>The pull itself; returns whether the server turned out restored (then everything is queued to go back).</summary>
+    /// <summary>The pull itself; returns true (and stops) when the server's revision went backwards: it was restored.</summary>
     private async Task<bool> PullPagesAsync(Session session, List<string> notices, CancellationToken ct)
     {
-        bool reset = false;
         while (true)
         {
             long since;
@@ -881,40 +878,29 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
             lock (_gate)
             {
                 if (_session != session)
-                    return reset;
+                    return false;
                 if (pull.Revision < since)
                 {
-                    // The server's revision went backwards: its database was restored from a backup. Download it all
-                    // again and push our copy of every item back, so the changes the backup lacks are restored.
-                    CoreLog.Warn($"The server's vault revision went back from {since} to {pull.Revision}; resyncing everything.");
-                    foreach (CachedItem item in session.Items.Values)
-                        session.Pending.TryAdd(item.Id, item.Data);
-                    session.Items.Clear();
-                    session.Revision = 0;
-                    session.CacheDirty = true;
-                    reset = true;
-                    continue;
+                    CoreLog.Warn($"The server's vault revision went back from {since} to {pull.Revision}: it was restored from a backup.");
+                    return true;
                 }
                 if (ApplyPulled(session, _current, pull, notices) is { } next)
                     Publish(next);
             }
             if (!pull.HasMore)
-                break;
+                return false;
         }
-        return reset;
     }
 
     /// <summary>
-    /// Compares what this device synced with the server's list of items (<see cref="VaultManifestResponse"/>). A server
-    /// restored from an older backup has older revisions, or lacks items, that this device already has, or this device
-    /// missed items whose revision it thinks it saw: then the server's vault is downloaded again in full, and this
-    /// device's newer copies of what the server lost are pushed back (merged with anything changed there since).
-    /// Returns whether it had to resync.
+    /// Compares what this device synced with the server's list of items (<see cref="VaultManifestResponse"/>): a server
+    /// restored from an older backup lacks items, or has older revisions of items, that this device already has, or
+    /// this device missed items whose revision it thinks it saw. Then <see cref="ResyncAfterRestoreAsync"/>. Returns
+    /// whether it had to resync.
     /// </summary>
     private async Task<bool> VerifyManifestAsync(Session session, CancellationToken ct)
     {
-        VaultManifestResponse manifest = await _api.SendAsync<VaultManifestResponse>(session.BaseUri, HttpMethod.Get, "vault/manifest", null, session.Token, ct).ConfigureAwait(false);
-        int lost = 0, missed = 0;
+        VaultManifestResponse manifest = await FetchManifestAsync(session, ct).ConfigureAwait(false);
         lock (_gate)
         {
             if (_session != session)
@@ -922,36 +908,75 @@ public sealed class RemoteVaultService : IVaultService, IVaultEditor, IDisposabl
             var server = new Dictionary<string, ManifestEntry>(manifest.Items.Count);
             foreach (ManifestEntry entry in manifest.Items)
                 server[entry.Id] = entry;
-            var restore = new List<CachedItem>();
-            foreach (CachedItem item in session.Items.Values)
-            {
-                if (!server.TryGetValue(item.Id, out ManifestEntry? entry) || entry.Revision < item.Revision)
-                    restore.Add(item);
-            }
-            foreach (ManifestEntry entry in manifest.Items)
-            {
-                if (entry.Revision > session.Revision)
-                    continue; // not pulled yet
-                bool known = session.Items.TryGetValue(entry.Id, out CachedItem? item);
-                if (known ? item!.Revision < entry.Revision : !entry.Deleted)
-                    missed++;
-            }
-            lost = restore.Count;
-            if (lost == 0 && missed == 0)
+            int older = session.Items.Values.Count(item => !server.TryGetValue(item.Id, out ManifestEntry? entry) || entry.Revision < item.Revision);
+            int missed = manifest.Items.Count(entry => entry.Revision <= session.Revision
+                && (session.Items.TryGetValue(entry.Id, out CachedItem? item) ? item.Revision < entry.Revision : !entry.Deleted));
+            if (older == 0 && missed == 0)
                 return false;
-            CoreLog.Warn($"The server's vault does not match what this device synced ({lost} item(s) older or missing there, {missed} not seen here): it was probably restored from a backup. Resyncing.");
-            foreach (CachedItem item in restore)
+            CoreLog.Warn($"The server's vault does not match what this device synced ({older} item(s) older or missing there, {missed} not seen here): it was probably restored from a backup.");
+        }
+        var notices = new List<string>();
+        try
+        {
+            await ResyncAfterRestoreAsync(session, manifest, notices, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            RaiseNotices(notices);
+        }
+        return true;
+    }
+
+    private Task<VaultManifestResponse> FetchManifestAsync(Session session, CancellationToken ct) =>
+        _api.SendAsync<VaultManifestResponse>(session.BaseUri, HttpMethod.Get, "vault/manifest", null, session.Token, ct);
+
+    /// <summary>
+    /// The server was restored from an older backup: downloads its vault again in full, and uploads again from this
+    /// device only the items it lost entirely (with base revision 0, so one created again meanwhile is merged, not
+    /// overwritten). Everything else stays as the server has it now: revisions are reused after a restore, so they
+    /// cannot tell whether the server's copy is the backup's or a newer edit another device made since, and pushing
+    /// this device's copy could undo that edit (or the restore the admin wanted). Unsent edits made here keep their
+    /// base and are merged as usual. The user is told what went back.
+    /// </summary>
+    private async Task ResyncAfterRestoreAsync(Session session, VaultManifestResponse? manifest, List<string> notices, CancellationToken ct)
+    {
+        manifest ??= await FetchManifestAsync(session, ct).ConfigureAwait(false);
+        List<CachedItem> before;
+        int lost = 0;
+        lock (_gate)
+        {
+            if (_session != session)
+                return;
+            var onServer = new HashSet<string>(manifest.Items.Select(e => e.Id), StringComparer.Ordinal);
+            before = [.. session.Items.Values];
+            foreach (CachedItem item in before)
             {
-                if (!session.Pending.ContainsKey(item.Id))
-                    session.Pending[item.Id] = item.Data; // no base: our copy is newer than what the server has
+                if (onServer.Contains(item.Id) || session.Pending.ContainsKey(item.Id))
+                    continue;
+                Queue(session, item.Id, item.Data, new ItemBase(0, null));
+                lost++;
             }
             session.Items.Clear();
             session.Revision = 0;
             session.CacheDirty = true;
         }
-        await PullAsync(session, ct).ConfigureAwait(false);
+        if (await PullPagesAsync(session, notices, ct).ConfigureAwait(false))
+            return; // restored again meanwhile: the next sync starts over
+        int reverted;
+        lock (_gate)
+        {
+            if (_session != session)
+                return;
+            reverted = before.Count(item => !session.Pending.ContainsKey(item.Id)
+                && !(session.Items.TryGetValue(item.Id, out CachedItem? now) && now.Data.AsSpan().SequenceEqual(item.Data)));
+        }
+        if (reverted > 0 || lost > 0)
+        {
+            notices.Add("The sync server was restored from an older backup." +
+                (reverted > 0 ? $" {reverted} entr{(reverted == 1 ? "y is" : "ies are")} back to the server's older version." : "") +
+                (lost > 0 ? $" {lost} entr{(lost == 1 ? "y" : "ies")} it had lost {(lost == 1 ? "was" : "were")} uploaded again from this device." : ""));
+        }
         session.Wake.Release();
-        return true;
     }
 
     /// <summary>
