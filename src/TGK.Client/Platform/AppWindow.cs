@@ -153,6 +153,7 @@ public static class AppWindow
     public static bool IsFullScreen { get; private set; }
 
     private static (int X, int Y, int Width, int Height, bool Maximized) _windowed; // what leaving full screen restores
+    private static (int X, int Y, int Width, int Height) _windowedOuter; // the same with the frame, for WindowFrame's title bar
 
     /// <summary>Switches between full screen and the window as it was before.</summary>
     public static void ToggleFullScreen() => SetFullScreen(!IsFullScreen);
@@ -188,6 +189,8 @@ public static class AppWindow
                 return;
             }
             _windowed = (x, y, width, height, maximized);
+            if (WindowFrame.IsCustom)
+                _windowedOuter = WindowFrame.GetOuterBounds(); // GLFW's sizes count a caption this window does not have
             GlfwVideoMode* mode = glfw.GetVideoMode(monitor);
             if (OperatingSystem.IsWindows())
             {
@@ -209,8 +212,13 @@ public static class AppWindow
             if (OperatingSystem.IsWindows())
             {
                 glfw.SetWindowAttrib(handle, WindowAttributeSetter.Decorated, true);
-                glfw.SetWindowPos(handle, x, y);
-                glfw.SetWindowSize(handle, width, height);
+                if (WindowFrame.IsCustom)
+                    WindowFrame.SetOuterBounds(_windowedOuter);
+                else
+                {
+                    glfw.SetWindowPos(handle, x, y);
+                    glfw.SetWindowSize(handle, width, height);
+                }
             }
             else
             {
@@ -222,6 +230,7 @@ public static class AppWindow
                 glfw.MaximizeWindow(handle);
         }
         IsFullScreen = on;
+        WindowFrame.OnFullScreenChanged();
     }
 
     /// <summary>The monitor that holds most of the window's area (the primary one if it is on none).</summary>

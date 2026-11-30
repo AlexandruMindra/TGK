@@ -54,6 +54,9 @@ public static class Theme
     public static readonly SKColor DangerHover = new(245, 108, 100);
     public static readonly SKColor DangerSoft = Danger.WithAlpha(34);
     public static readonly SKColor Idle = new(110, 118, 132);
+    /// <summary>The window's close button under the pointer (Windows' own red) and held down.</summary>
+    public static readonly SKColor CaptionClose = new(196, 43, 28);
+    public static readonly SKColor CaptionClosePressed = new(168, 38, 26);
 
     /// <summary>Tag colors offered in the host editor (<c>#RRGGBB</c>, matching the sample vault).</summary>
     public static readonly string[] TagColors = ["#E5534B", "#D29922", "#3FB950", "#39C5CF", "#58A6FF", "#A371F7", "#DB61A2", "#8B949E"];

@@ -105,6 +105,7 @@ public abstract class TgkView : View, IKeyInput
     {
         KeyboardHub.Install(Application);
         AppWindow.HookResize(Application);
+        InstallWindowFrame(Application, Services.Dev.SystemTitleBar);
         UiClock.Start();
         Build();
         _built = true;
@@ -114,6 +115,27 @@ public abstract class TgkView : View, IKeyInput
             OnShown();
         }
     }
+
+    // Once per window (the first view to be built): the title bar's hit test asks whichever view is active.
+    private static void InstallWindowFrame(Application app, bool systemTitleBar)
+    {
+        if (WindowFrame.HitTest is not null)
+            return;
+        WindowFrame.HitTest = (x, y) => app.ActiveView is TgkView view && view._built ? view.HitTitleBar(x, y) : TitleBarPart.Client;
+        WindowFrame.CaptionPressed += () =>
+        {
+            if (app.ActiveView is TgkView { _menu.IsOpen: true } view)
+                view._menu.Close(); // as a click anywhere else would
+        };
+        WindowFrame.Install(!systemTitleBar);
+    }
+
+    /// <summary>
+    /// What the window point (x, y) is to the title bar TGK draws in place of the system's (<see cref="WindowFrame"/>):
+    /// the view's empty top bar is <see cref="TitleBarPart.Caption"/>, its window buttons say which they are. Everything
+    /// else is <see cref="TitleBarPart.Client"/> (the default).
+    /// </summary>
+    public virtual TitleBarPart HitTitleBar(float x, float y) => TitleBarPart.Client;
 
     /// <summary>Builds the element tree (runs once, on first activation).</summary>
     protected abstract void Build();

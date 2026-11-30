@@ -115,6 +115,9 @@ public sealed partial class MainView : TgkView
         App.OnMainViewShown(this);
     }
 
+    /// <summary>The tab strip is the window's title bar.</summary>
+    public override Platform.TitleBarPart HitTitleBar(float x, float y) => _strip.HitTest(x, y);
+
     // ---- layout ----
 
     private float SidebarWidth(float windowW) => Math.Min(Services.Prefs.SidebarWidth, Math.Max(200, windowW * 0.4f));

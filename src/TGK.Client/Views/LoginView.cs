@@ -11,6 +11,7 @@ using TGK.Client.Controls;
 using TGK.Client.Dialogs;
 using TGK.Client.Input;
 using TGK.Client.Main;
+using TGK.Client.Platform;
 using TGK.Core.Models;
 using TGK.Core.Services;
 using TGK.Protocol;
@@ -33,6 +34,7 @@ public sealed class LoginView : TgkView
     private LoginRoot _root = null!;
     private Card _card = null!;
     private Label _title = null!, _subtitle = null!, _footer = null!, _error = null!, _switchPrompt = null!;
+    private WindowButtons _windowButtons = null!;
     private Notice _notice = null!;
     private Label _serverCaption = null!, _userCaption = null!, _passwordCaption = null!, _confirmCaption = null!, _inviteCaption = null!, _codeCaption = null!;
     private TextField _server = null!, _user = null!, _password = null!, _confirm = null!, _invite = null!, _code = null!, _setupCode = null!;
@@ -116,6 +118,8 @@ public sealed class LoginView : TgkView
         _switchLink.Clicked += SwitchStep;
         _footer = new Label("", Theme.FontSm, Theme.TextMuted, align: TextAlignment.Center);
         _root.AddChild(_footer);
+        _windowButtons = new WindowButtons();
+        _root.AddChild(_windowButtons);
         AddFullWindow(_root);
 
         foreach (TextField field in Fields)
@@ -673,6 +677,18 @@ public sealed class LoginView : TgkView
         _card.Transform.SetLocalFrame(cardX, cardY, CardW, cardH);
         LayoutCard(compact); // again, relative to the card's final position
         _footer.Transform.SetLocalFrame(0, cardY + cardH + 18, w, 18);
+        float buttonsW = WindowButtons.PreferredWidth;
+        _windowButtons.Transform.SetLocalFrame(w - buttonsW, 0, buttonsW, Theme.TabStripHeight);
+    }
+
+    /// <summary>The window's title bar is the top of the background, as high as the main view's tab strip, with the window buttons on the right.</summary>
+    public override TitleBarPart HitTitleBar(float x, float y)
+    {
+        if (_windowButtons.HitTest(x, y) is not TitleBarPart.Client and var button)
+            return button;
+        var card = _card.Transform.Computed;
+        bool onCard = x >= card.X && x < card.X + card.Width && y >= card.Y && y < card.Y + card.Height;
+        return y >= 0 && y < Theme.TabStripHeight && !onCard ? TitleBarPart.Caption : TitleBarPart.Client;
     }
 
     /// <summary>Places the card's children for the current step (card-local) and returns the card height.</summary>

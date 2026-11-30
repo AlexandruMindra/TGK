@@ -5,6 +5,7 @@ using Blossom.Core.Input;
 using Silk.NET.Input;
 using SkiaSharp;
 using TGK.Client.Controls;
+using TGK.Client.Platform;
 using TGK.Client.Views;
 
 namespace TGK.Client.Main;
@@ -12,6 +13,8 @@ namespace TGK.Client.Main;
 /// <summary>
 /// The top bar: sidebar toggle (+ brand while the sidebar is open), the tabs with a "+" button, the split-view button,
 /// the sync status chip and the account button. Tabs start where the content column starts so the active tab merges into it.
+/// Where TGK draws the window's title bar (<see cref="WindowFrame"/>) this is it: the window buttons sit at its right
+/// end and its empty space moves the window (<see cref="HitTest"/>).
 /// </summary>
 public sealed class TabStrip : Control
 {
@@ -21,6 +24,7 @@ public sealed class TabStrip : Control
     private readonly IconButton _layout;
     private readonly SyncChip _sync;
     private readonly AvatarButton _avatar;
+    private readonly WindowButtons _buttons;
     private float _contentLeft;
 
     public TabStrip(MainView main)
@@ -36,11 +40,13 @@ public sealed class TabStrip : Control
         };
         _sync = new SyncChip(main);
         _avatar = new AvatarButton(main);
+        _buttons = new WindowButtons();
         AddChild(_toggle);
         AddChild(_tabs);
         AddChild(_layout);
         AddChild(_sync);
         AddChild(_avatar);
+        AddChild(_buttons);
     }
 
     /// <summary>X where the content column (and so the first tab) starts; 0 when the sidebar is hidden.</summary>
@@ -66,13 +72,44 @@ public sealed class TabStrip : Control
 
     public void RefreshSync() => _sync.Refresh();
 
+    /// <summary>
+    /// What the window point (x, y) is to the title bar: a window button, empty space (<see cref="TitleBarPart.Caption"/>:
+    /// the brand, the gaps, the strip beside and above the tabs) or one of the strip's controls.
+    /// </summary>
+    public TitleBarPart HitTest(float x, float y)
+    {
+        if (!Contains(this, x, y))
+            return TitleBarPart.Client;
+        if (_buttons.HitTest(x, y) is not TitleBarPart.Client and var button)
+            return button;
+        if (Contains(_toggle, x, y) || Contains(_layout, x, y) || Contains(_sync, x, y) || Contains(_avatar, x, y))
+            return TitleBarPart.Client;
+        if (Contains(_tabs, x, y))
+        {
+            var t = _tabs.Transform.Computed;
+            return _tabs.IsEmptyAt(x - t.X, y - t.Y) ? TitleBarPart.Caption : TitleBarPart.Client;
+        }
+        return TitleBarPart.Caption;
+    }
+
+    private static bool Contains(Blossom.Core.Visual.VisualElement element, float x, float y)
+    {
+        if (!element.EffectiveVisible)
+            return false;
+        var r = element.Transform.Computed;
+        return x >= r.X && x < r.X + r.Width && y >= r.Y && y < r.Y + r.Height;
+    }
+
     protected override void LayoutChildren()
     {
         float y = (H - ToggleSize) / 2f;
         _toggle.Transform.SetLocalFrame(8, y, ToggleSize, ToggleSize);
-        _avatar.Transform.SetLocalFrame(W - 8 - 30, (H - 30) / 2f, 30, 30);
+        float buttonsW = WindowButtons.PreferredWidth;
+        _buttons.Transform.SetLocalFrame(W - buttonsW, 0, buttonsW, H - 1); // above the bottom border line
+        float right = W - buttonsW - 8;
+        _avatar.Transform.SetLocalFrame(right - 30, (H - 30) / 2f, 30, 30);
         float chipW = _sync.PreferredWidth;
-        float chipX = W - 8 - 30 - 8 - chipW;
+        float chipX = right - 30 - 8 - chipW;
         _sync.Transform.SetLocalFrame(chipX, (H - 26) / 2f, chipW, 26);
         float layoutX = chipX - 8 - ToggleSize;
         _layout.Transform.SetLocalFrame(layoutX, y, ToggleSize, ToggleSize);
@@ -153,6 +190,12 @@ public sealed class TabStrip : Control
             Events.OnScroll += OnWheel;
             UiClock.Tick += OnTick;
         }
+
+        /// <summary>
+        /// Nothing of the strip at the local point (x, y): no tab, "+", arrow or list button, and no tab being dragged.
+        /// The title bar moves the window from there.
+        /// </summary>
+        public bool IsEmptyAt(float x, float y) => _dragTab is null && PartAt(x, y, out _) == Part.None;
 
         public void SetTabs(IReadOnlyList<TabContent> tabs, int active)
         {

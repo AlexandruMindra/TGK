@@ -38,6 +38,9 @@ public sealed class DevOptions
     /// <summary><c>--fps</c>: show Blossom's debug overlay (F12 toggles it).</summary>
     public bool DebugOverlay { get; private init; }
 
+    /// <summary><c>--system-titlebar</c>: keep the system's title bar above the tab strip (Windows; elsewhere it always stays).</summary>
+    public bool SystemTitleBar { get; private init; }
+
     /// <summary>
     /// <c>--dev-connect=user[:password]@host[:port]</c>: open a session tab to that address after sign-in
     /// (without a password the password prompt appears). For end-to-end checks against a test server.
@@ -73,7 +76,7 @@ public sealed class DevOptions
 
     public static DevOptions Parse(string[] args)
     {
-        bool autoLogin = false, overlay = false, files = false;
+        bool autoLogin = false, overlay = false, files = false, systemTitleBar = false;
         string? scene = null, connect = null, send = null, filesPath = null;
         (int, int)? size = null;
         foreach (string arg in args)
@@ -82,6 +85,8 @@ public sealed class DevOptions
                 autoLogin = true;
             else if (arg == "--fps")
                 overlay = true;
+            else if (arg == "--system-titlebar")
+                systemTitleBar = true;
             else if (arg.StartsWith("--scene=", StringComparison.Ordinal))
                 scene = arg["--scene=".Length..].Trim().ToLowerInvariant();
             else if (arg.StartsWith("--window=", StringComparison.Ordinal) && TryParseSize(arg["--window=".Length..], out (int, int) s))
@@ -106,7 +111,7 @@ public sealed class DevOptions
         autoLogin |= (scene is not null && !loginScene) || connect is not null;
         return new DevOptions
         {
-            AutoLogin = autoLogin, SkipRestore = skipRestore, UsesLocalVault = localScene, Scene = scene, WindowSize = size, DebugOverlay = overlay,
+            AutoLogin = autoLogin, SkipRestore = skipRestore, UsesLocalVault = localScene, Scene = scene, WindowSize = size, DebugOverlay = overlay, SystemTitleBar = systemTitleBar,
             Connect = connect, Send = send, Files = files, FilesPath = filesPath,
         };
     }
