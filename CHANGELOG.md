@@ -19,6 +19,12 @@ shows the current Unreleased section.
   corners. Needs X11 or XWayland and a window manager that moves windows for applications (`_NET_WM_MOVERESIZE`, which
   the common desktops support); elsewhere the system title bar stays. `--system-titlebar` brings it back.
 
+### Fixed
+
+- **A clean start on Windows**: the window no longer shows up white, with the system title bar and at another place
+  for half a second before TGK appears in the middle of the screen. It now stays out of sight until TGK has drawn into
+  it, and appears whole, in its place.
+
 ## [0.5.0] - 2026-11-30
 
 ### Added

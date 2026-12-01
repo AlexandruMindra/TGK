@@ -43,6 +43,7 @@ internal static class Program
             app.Window.Width = Math.Max(MinWidth, size.Width);
             app.Window.Height = Math.Max(MinHeight, size.Height);
         }
+        StartupCloak.Install(); // the window appears once TGK has drawn into it (Windows)
         Shell.Initialize(app); // blocks until the window closes
         app.OnExit(TimeSpan.FromSeconds(3)); // saves the open tabs ("reopen my tabs") and pushes pending changes
         app.InstallPendingUpdate(); // an update downloaded in this run ("Update now")

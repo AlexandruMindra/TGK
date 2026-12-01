@@ -133,6 +133,7 @@ public abstract class TgkView : View, IKeyInput
                 view.ShowWindowMenu(x, y);
         };
         WindowFrame.Install(!systemTitleBar);
+        StartupCloak.RevealAfterFirstFrame(); // the window was kept out of sight until now: title bar and place are final
     }
 
     // The title bar's window menu where the window manager has none of its own.
